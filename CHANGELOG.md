@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/sfrieds3/repos/compare/v0.1.0...v0.1.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* indent hook output under its header ([#2](https://github.com/sfrieds3/repos/issues/2)) ([1629cb3](https://github.com/sfrieds3/repos/commit/1629cb31f1a6ee122ab112b54a0abe200fad0e3f))
+
 ## 0.1.0 (2026-12-15)
 
 
