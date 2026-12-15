@@ -3,6 +3,7 @@
 package sync
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -308,7 +309,8 @@ func runHook(ctx context.Context, repo *config.Repo, checkout config.Checkout, c
 		cmd.Env = env
 	}
 	cmd.Stdin = nil
-	cmd.Stdout, cmd.Stderr = out, out
+	hookOut := newIndentWriter(out, "    ")
+	cmd.Stdout, cmd.Stderr = hookOut, hookOut
 	// Kill the whole process group so a timed-out install does not keep running.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -318,9 +320,61 @@ func runHook(ctx context.Context, repo *config.Repo, checkout config.Checkout, c
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	err := cmd.Run()
+	if newlineErr := hookOut.ensureNewline(); err == nil {
+		err = newlineErr
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return git.ErrTimeout
 	}
+	return err
+}
+
+// indentWriter keeps hook output visually nested under its "hook:" header by
+// prefixing every line. Empty lines stay empty so output has no trailing spaces.
+type indentWriter struct {
+	w      io.Writer
+	prefix string
+	start  bool
+}
+
+func newIndentWriter(w io.Writer, prefix string) *indentWriter {
+	return &indentWriter{w: w, prefix: prefix, start: true}
+}
+
+func (iw *indentWriter) Write(p []byte) (int, error) {
+	total := 0
+	for len(p) > 0 {
+		if iw.start && p[0] != '\n' {
+			if _, err := io.WriteString(iw.w, iw.prefix); err != nil {
+				return total, err
+			}
+			iw.start = false
+		}
+		end := bytes.IndexByte(p, '\n') + 1
+		if end == 0 {
+			end = len(p)
+		}
+		n, err := iw.w.Write(p[:end])
+		total += n
+		if p[end-1] == '\n' {
+			iw.start = true
+		}
+		if err != nil {
+			return total, err
+		}
+		p = p[end:]
+	}
+	return total, nil
+}
+
+// ensureNewline terminates a line left open by hook output, so the next
+// header does not run into it.
+func (iw *indentWriter) ensureNewline() error {
+	if iw.start {
+		return nil
+	}
+	iw.start = true
+	_, err := io.WriteString(iw.w, "\n")
 	return err
 }
 
