@@ -1,0 +1,64 @@
+#compdef repos
+
+_repos() {
+    local curcontext="$curcontext" state
+    local -a commands repos common
+    local -A opt_args
+
+    _arguments -C -0 \
+        '(- *)'{-h,--help}'[show help]' \
+        '--config=[use an alternate TOML config]:config file:_files' \
+        '1:command:->command' \
+        '*::argument:->arguments' && return 0
+
+    case $state in
+        command)
+            commands=(
+                'list:list configured repositories'
+                'status:inspect live refs without modifying checkouts'
+                'plan:preview fast-forward updates without applying them'
+                'pull:fast-forward checkouts from the Git remote without publishing'
+                'sync:apply fast-forward updates'
+                'completion:print a shell completion script'
+                'version:print the version'
+            )
+            _describe 'repos command' commands
+            ;;
+        arguments)
+            [[ -n ${opt_args[--config]} ]] && common=(--config "${(Q)opt_args[--config]}")
+            case $words[1] in
+                pull|sync)
+                    _arguments '(- *)'{-h,--help}'[show help]' \
+                        '(--all)--checkout=[include only this SSH checkout]:checkout' \
+                        '(--all)1:repository:->repository' \
+                        '--all[apply to all configured repositories]' \
+                        '--no-hooks[skip post-sync hooks]' && return 0
+                    ;;
+                status|plan)
+                    _arguments '(- *)'{-h,--help}'[show help]' \
+                        '--checkout=[include only this SSH checkout]:checkout' \
+                        '1:repository:->repository' && return 0
+                    ;;
+                completion)
+                    _arguments '1:shell:(zsh bash fish)'
+                    ;;
+                list|version)
+                    _arguments '(- *)'{-h,--help}'[show help]'
+                    ;;
+                *)
+                    return 1
+                    ;;
+            esac
+            if [[ $state == repository ]]; then
+                repos=(${(f)"$(command repos "${common[@]}" list 2>/dev/null)"})
+                _describe 'configured repository' repos
+            fi
+            ;;
+    esac
+}
+
+if [[ ${funcstack[1]} == _repos ]]; then
+    _repos "$@"
+elif (( $+functions[compdef] )); then
+    compdef _repos repos
+fi

@@ -1,0 +1,238 @@
+// Command repos synchronizes committed Git history between a local checkout,
+// a named Git remote, and zero or more SSH checkouts.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strings"
+	"sync"
+
+	"github.com/sfrieds3/repos/internal/config"
+	"github.com/sfrieds3/repos/internal/plan"
+	"github.com/sfrieds3/repos/internal/style"
+	reposync "github.com/sfrieds3/repos/internal/sync"
+)
+
+// version is set at release time with -X main.version.
+var version = "dev"
+
+const usageText = `repos synchronizes committed Git history across checkouts.
+
+Usage:
+  repos [--config FILE] list
+  repos [--config FILE] status [REPO] [--checkout NAME]
+  repos [--config FILE] plan [REPO] [--checkout NAME]
+  repos [--config FILE] pull (REPO|--all) [--checkout NAME] [--no-hooks]
+  repos [--config FILE] sync (REPO|--all) [--checkout NAME] [--no-hooks]
+  repos completion (zsh|bash|fish)
+  repos version
+
+Config: $XDG_CONFIG_HOME/repos/config.toml (default ~/.config/repos/config.toml)
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if version == "dev" {
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			version = strings.TrimPrefix(info.Main.Version, "v")
+		}
+	}
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	errStyle := style.Style{Enabled: style.UseColor(os.Stderr)}
+
+	globals := flag.NewFlagSet("repos", flag.ContinueOnError)
+	globals.SetOutput(stderr)
+	configPath := globals.String("config", config.DefaultPath(), "config file")
+	globals.Usage = func() { fmt.Fprint(stderr, usageText) }
+	if err := globals.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if globals.NArg() == 0 {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+	command, rest := globals.Arg(0), globals.Args()[1:]
+
+	if command == "completion" {
+		if err := cmdCompletion(rest, stdout); err != nil {
+			fmt.Fprintf(stderr, "repos: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	if command == "version" {
+		fmt.Fprintln(stdout, "repos "+version)
+		return 0
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(stderr, errStyle.Red("repos: "+err.Error(), false))
+		return 1
+	}
+	if command == "list" {
+		if len(rest) != 0 {
+			fmt.Fprint(stderr, usageText)
+			return 2
+		}
+		for _, name := range cfg.Names() {
+			fmt.Fprintln(stdout, name)
+		}
+		return 0
+	}
+	mode := plan.Mode(command)
+	switch mode {
+	case plan.Status, plan.Plan, plan.Pull, plan.Sync:
+	default:
+		fmt.Fprintf(stderr, "repos: unknown command %q\n", command)
+		return 2
+	}
+	return runCommand(ctx, cfg, mode, rest, stdout, stderr)
+}
+
+type scope struct {
+	repo     string
+	all      bool
+	checkout string
+	noHooks  bool
+}
+
+func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("repos "+string(mode), flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() { fmt.Fprint(stderr, usageText) }
+	var opts scope
+	flags.StringVar(&opts.checkout, "checkout", "", "include only this named box, plus local and the Git remote")
+	write := mode == plan.Pull || mode == plan.Sync
+	if write {
+		flags.BoolVar(&opts.all, "all", false, "apply to all configured repos")
+		flags.BoolVar(&opts.noHooks, "no-hooks", false, "skip post-sync hooks")
+	}
+	// Flags may follow the repo name, as argparse allowed: repos sync demo --checkout box-a.
+	flagArgs, positional := splitArgs(args)
+	if err := flags.Parse(flagArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(positional) > 1 {
+		fmt.Fprintf(stderr, "repos: %s accepts at most one repo\n", mode)
+		return 2
+	}
+	if len(positional) == 1 {
+		opts.repo = positional[0]
+	}
+	if write && (opts.repo == "") == !opts.all {
+		fmt.Fprintf(stderr, "repos: %s requires exactly one repo or --all\n", mode)
+		return 2
+	}
+	if opts.checkout != "" && opts.repo == "" {
+		fmt.Fprintln(stderr, "repos: --checkout requires a repo name")
+		return 2
+	}
+	repos, err := selectedRepos(cfg, opts)
+	if err != nil {
+		fmt.Fprintln(stderr, style.Style{Enabled: style.UseColor(os.Stderr)}.Red("repos: "+err.Error(), false))
+		return 1
+	}
+	st := style.Style{Enabled: style.UseColor(os.Stdout)}
+	runOpts := func(emit func(string)) reposync.Options {
+		return reposync.Options{Mode: mode, Style: st, Emit: emit, Out: stdout, NoHooks: opts.noHooks}
+	}
+	results := make([]bool, 0, len(repos))
+	if write || len(repos) == 1 || opts.repo != "" {
+		for _, repo := range repos {
+			emit := func(line string) { fmt.Fprintln(stdout, line) }
+			results = append(results, reposync.Process(ctx, repo, runOpts(emit)))
+		}
+	} else {
+		// Inspection across repos is independent; run a bounded number at once
+		// and print each repo's block as it finishes.
+		const workers = 6
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		slots := make(chan struct{}, workers)
+		repoResults := make([]bool, len(repos))
+		for i, repo := range repos {
+			wg.Add(1)
+			slots <- struct{}{}
+			go func(i int, repo *config.Repo) {
+				defer wg.Done()
+				defer func() { <-slots }()
+				var lines []string
+				ok := reposync.Process(ctx, repo, runOpts(func(line string) { lines = append(lines, line) }))
+				mu.Lock()
+				defer mu.Unlock()
+				if len(lines) > 0 {
+					fmt.Fprintln(stdout, strings.Join(lines, "\n"))
+				}
+				repoResults[i] = ok
+			}(i, repo)
+		}
+		wg.Wait()
+		results = repoResults
+	}
+	for _, ok := range results {
+		if !ok {
+			return 1
+		}
+	}
+	return 0
+}
+
+// splitArgs separates flags from positional arguments. --checkout is the only
+// flag that takes a separate value; everything else is boolean or --name=value.
+func splitArgs(args []string) (flags, positional []string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return flags, append(positional, args[i+1:]...)
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			flags = append(flags, arg)
+			if arg == "--checkout" && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		default:
+			positional = append(positional, arg)
+		}
+	}
+	return flags, positional
+}
+
+// selectedRepos resolves the repo and optional checkout scope.
+func selectedRepos(cfg *config.Config, opts scope) ([]*config.Repo, error) {
+	if opts.repo == "" {
+		return cfg.Repos, nil
+	}
+	repo, ok := cfg.Repo(opts.repo)
+	if !ok {
+		return nil, fmt.Errorf("unknown repo '%s'", opts.repo)
+	}
+	if opts.checkout == "" {
+		return []*config.Repo{repo}, nil
+	}
+	checkout, ok := repo.Checkout(opts.checkout)
+	if !ok || checkout.Host == "" {
+		return nil, fmt.Errorf("%s: unknown SSH checkout '%s'", repo.Name, opts.checkout)
+	}
+	scoped := *repo
+	scoped.Checkouts = []config.Checkout{repo.Local(), checkout}
+	return []*config.Repo{&scoped}, nil
+}

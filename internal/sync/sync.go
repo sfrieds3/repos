@@ -1,0 +1,378 @@
+// Package sync orchestrates inspection, planned updates, and post-sync hooks
+// for one configured repo.
+package sync
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sfrieds3/repos/internal/config"
+	"github.com/sfrieds3/repos/internal/git"
+	"github.com/sfrieds3/repos/internal/plan"
+	"github.com/sfrieds3/repos/internal/style"
+)
+
+// Options controls one repo's run.
+type Options struct {
+	Mode    plan.Mode
+	Style   style.Style
+	Emit    func(string)
+	Out     io.Writer
+	NoHooks bool
+}
+
+// Updates records which branches moved in each checkout.
+type Updates map[string][]string
+
+// Process inspects one repo and, in a write mode, applies its plan and hooks.
+// It reports whether the run succeeded.
+func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
+	st := opts.Style
+	refs := make([]string, 0, len(repo.Branches))
+	for _, branch := range repo.Branches {
+		refs = append(refs, "refs/heads/"+branch)
+	}
+	snapshots, url, upstream, failures := collect(ctx, repo, refs)
+	scratch, err := os.MkdirTemp("", "repos-")
+	if err != nil {
+		opts.Emit("  " + st.Red(fmt.Sprintf("cannot create scratch directory: %v", err), false))
+		return false
+	}
+	defer os.RemoveAll(scratch)
+	graph := plan.NewGraph(repo, filepath.Join(scratch, "graph.git"))
+	branches := make([]plan.BranchPlan, 0, len(refs))
+	for _, ref := range refs {
+		branches = append(branches, plan.Build(ctx, repo, ref, snapshots, url, upstream, graph, failures, opts.Mode))
+	}
+	if (opts.Mode == plan.Plan || opts.Mode == plan.Sync) && !anyBlocked(branches) {
+		var publishing []int
+		for i, branch := range branches {
+			if contains(branch.Updates, repo.Remote) {
+				publishing = append(publishing, i)
+			}
+		}
+		if len(publishing) > 0 {
+			var pushFailures []string
+			if err := pushURL(ctx, repo, url); err != nil {
+				pushFailures = append(pushFailures, "publish: "+err.Error())
+			}
+			for _, i := range publishing {
+				branches[i].Blockers = append(branches[i].Blockers, pushFailures...)
+			}
+		}
+	}
+	opts.Emit(st.Bold(repo.Name))
+	for _, branch := range branches {
+		for _, line := range plan.Describe(repo, branch, snapshots, upstream, opts.Mode, st) {
+			opts.Emit(line)
+		}
+	}
+	blocked := anyBlocked(branches)
+	if opts.Mode == plan.Plan && !blocked {
+		for _, line := range hookPreview(repo, branches, st) {
+			opts.Emit(line)
+		}
+	}
+	ok := true
+	if opts.Mode.Write() {
+		if blocked {
+			opts.Emit("  " + st.Yellow("no changes made for this repo", false))
+		} else {
+			updates, err := apply(ctx, repo, branches, graph, url, opts.Emit, st)
+			if err != nil {
+				opts.Emit("  " + st.Red(fmt.Sprintf("%s stopped: %v; earlier updates are not rolled back", opts.Mode, err), false))
+				ok = false
+			}
+			if !opts.NoHooks && !runHooks(ctx, repo, opts, updates) {
+				ok = false
+			}
+		}
+	}
+	if opts.Mode == plan.Status {
+		return len(failures) == 0 && !anyIncomplete(branches)
+	}
+	return !blocked && ok
+}
+
+func collect(ctx context.Context, repo *config.Repo, refs []string) (map[string]git.Snapshot, string, map[string]string, []string) {
+	var failures []string
+	snapshots := map[string]git.Snapshot{}
+	for _, checkout := range repo.Checkouts {
+		state, ok := probe(&failures, checkout.Name, func() (git.Snapshot, error) {
+			return git.ReadSnapshot(ctx, checkout)
+		})
+		if ok {
+			snapshots[checkout.Name] = state
+		}
+	}
+	var url string
+	var upstream map[string]string
+	if _, ok := snapshots[repo.Local().Name]; ok {
+		url, _ = probe(&failures, repo.Remote, func() (string, error) {
+			out, err := git.CheckoutRun(ctx, repo.Local(), "remote", "get-url", "--", repo.Remote)
+			return strings.TrimRight(out, "\n"), err
+		})
+		if url != "" {
+			upstream, _ = probe(&failures, repo.Remote, func() (map[string]string, error) {
+				return originTips(ctx, repo, refs)
+			})
+		}
+	}
+	return snapshots, url, upstream, failures
+}
+
+func originTips(ctx context.Context, repo *config.Repo, refs []string) (map[string]string, error) {
+	args := append([]string{"ls-remote", "--refs", "--", repo.Remote}, refs...)
+	out, err := git.CheckoutRun(ctx, repo.Local(), args...)
+	if err != nil {
+		return nil, err
+	}
+	wanted := map[string]bool{}
+	for _, ref := range refs {
+		wanted[ref] = true
+	}
+	tips := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		oid, ref, ok := strings.Cut(line, "\t")
+		if ok && wanted[ref] {
+			tips[ref] = oid
+		}
+	}
+	return tips, nil
+}
+
+func pushURL(ctx context.Context, repo *config.Repo, url string) error {
+	out, err := git.CheckoutRun(ctx, repo.Local(), "remote", "get-url", "--push", "--all", "--", repo.Remote)
+	if err != nil {
+		return err
+	}
+	var urls []string
+	if trimmed := strings.TrimRight(out, "\n"); trimmed != "" {
+		urls = strings.Split(trimmed, "\n")
+	}
+	if len(urls) != 1 || urls[0] != url {
+		return fmt.Errorf("%s: publishing requires one push URL matching the fetch URL", repo.Remote)
+	}
+	return nil
+}
+
+func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, graph *plan.Graph, url string, emit func(string), st style.Style) (Updates, error) {
+	updates := Updates{}
+	var changed []plan.BranchPlan
+	for _, branch := range branches {
+		if len(branch.Updates) > 0 {
+			changed = append(changed, branch)
+		}
+	}
+	for _, branch := range changed {
+		if contains(branch.Updates, repo.Remote) {
+			if err := pushURL(ctx, repo, url); err != nil {
+				return updates, err
+			}
+			break
+		}
+	}
+	for _, branch := range changed {
+		ref, target := branch.Ref, branch.Target
+		name := strings.TrimPrefix(ref, "refs/heads/")
+		old := branch.Tips[repo.Remote]
+		tips, err := originTips(ctx, repo, []string{ref})
+		if err != nil {
+			return updates, err
+		}
+		if tips[ref] != old {
+			return updates, fmt.Errorf("%s: %s moved since planning; rerun repos", repo.Remote, ref)
+		}
+		if contains(branch.Updates, repo.Remote) {
+			if _, err := git.CheckoutRun(ctx, repo.Local(), "publish", repo.Remote, old, target, ref, filepath.Join(graph.Path(), "objects")); err != nil {
+				return updates, err
+			}
+			emit("  " + st.Green(fmt.Sprintf("published %s to %s: %s → %s", name, repo.Remote, short(old), short(target)), false))
+			updates[repo.Remote] = append(updates[repo.Remote], name)
+		}
+		for _, checkout := range repo.Checkouts {
+			if !contains(branch.Updates, checkout.Name) {
+				continue
+			}
+			old := branch.Tips[checkout.Name]
+			allowDirty := "false"
+			if repo.AllowDirtyFastForward {
+				allowDirty = "true"
+			}
+			if _, err := git.CheckoutRun(ctx, checkout, "advance", ref, old, target, repo.Remote, allowDirty); err != nil {
+				return updates, fmt.Errorf("%s: could not update %s: %v", checkout.Name, ref, err)
+			}
+			emit("  " + st.Green(fmt.Sprintf("updated %s %s: %s → %s", checkout.Name, name, short(old), short(target)), false))
+			updates[checkout.Name] = append(updates[checkout.Name], name)
+		}
+	}
+	return updates, nil
+}
+
+// updatedBranches records which branches moved in each checkout.
+func updatedBranches(branches []plan.BranchPlan) Updates {
+	updates := Updates{}
+	for _, branch := range branches {
+		name := strings.TrimPrefix(branch.Ref, "refs/heads/")
+		for _, checkout := range branch.Updates {
+			updates[checkout] = append(updates[checkout], name)
+		}
+	}
+	return updates
+}
+
+// hookPreview lists the hooks a sync or pull would run, without running them.
+func hookPreview(repo *config.Repo, branches []plan.BranchPlan, st style.Style) []string {
+	hooks := repo.Hooks
+	if !hooks.Enabled() {
+		return nil
+	}
+	updates := updatedBranches(branches)
+	var lines []string
+	for _, checkout := range repo.Checkouts {
+		if !contains(hooks.Checkouts, checkout.Name) {
+			continue
+		}
+		if hooks.When != "always" && len(updates[checkout.Name]) == 0 {
+			continue
+		}
+		for _, command := range hooks.PostSync {
+			lines = append(lines, "    "+st.Dim(fmt.Sprintf("would run hook in %s: %s", checkout.Name, command)))
+		}
+	}
+	return lines
+}
+
+// runHooks runs post-sync commands in every eligible checkout that moved (or
+// in every eligible checkout when when = "always").
+func runHooks(ctx context.Context, repo *config.Repo, opts Options, updates Updates) bool {
+	hooks := repo.Hooks
+	if !hooks.Enabled() {
+		return true
+	}
+	ok := true
+	for _, checkout := range repo.Checkouts {
+		if !contains(hooks.Checkouts, checkout.Name) {
+			continue
+		}
+		branches := updates[checkout.Name]
+		if hooks.When != "always" && len(branches) == 0 {
+			continue
+		}
+		for _, command := range hooks.PostSync {
+			opts.Emit("  " + opts.Style.Dim("hook: "+command))
+			if err := runHook(ctx, repo, checkout, command, opts.Mode, branches, hooks.Timeout, opts.Out); err != nil {
+				opts.Emit("  " + opts.Style.Red(fmt.Sprintf("hook failed: %s: %v", command, err), false))
+				ok = false
+				break
+			}
+		}
+	}
+	return ok
+}
+
+func runHook(ctx context.Context, repo *config.Repo, checkout config.Checkout, command string, mode plan.Mode, branches []string, timeout time.Duration, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	values := []struct{ key, value string }{
+		{"REPOS_REPO", repo.Name},
+		{"REPOS_CHECKOUT", checkout.Name},
+		{"REPOS_MODE", string(mode)},
+		{"REPOS_BRANCHES", strings.Join(repo.Branches, " ")},
+		{"REPOS_UPDATED", strings.Join(branches, " ")},
+	}
+	var cmd *exec.Cmd
+	if checkout.Host != "" {
+		assignments := make([]string, 0, len(values))
+		for _, item := range values {
+			assignments = append(assignments, item.key+"="+git.Quote(item.value))
+		}
+		// Export first: assignments prefixed to one command are not visible to its own expansions.
+		script := "cd " + remotePath(checkout.Path) + " || exit 1; export " + strings.Join(assignments, " ") + "; " + command
+		args := append([]string{"ssh"}, append(append([]string{}, git.SSHOptions...), "--", checkout.Host, script)...)
+		cmd = exec.CommandContext(ctx, args[0], args[1:]...)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		cmd.Dir = checkout.Path
+		env := os.Environ()
+		for _, item := range values {
+			env = append(env, item.key+"="+item.value)
+		}
+		cmd.Env = env
+	}
+	cmd.Stdin = nil
+	cmd.Stdout, cmd.Stderr = out, out
+	// Kill the whole process group so a timed-out install does not keep running.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return git.ErrTimeout
+	}
+	return err
+}
+
+// remotePath quotes a checkout path for a remote shell, expanding a leading ~
+// from the remote $HOME.
+func remotePath(path string) string {
+	if strings.HasPrefix(path, "~/") {
+		return `"$HOME"/` + git.Quote(path[2:])
+	}
+	return git.Quote(path)
+}
+
+func probe[T any](failures *[]string, label string, fn func() (T, error)) (T, bool) {
+	value, err := fn()
+	if err != nil {
+		var zero T
+		*failures = append(*failures, label+": "+err.Error())
+		return zero, false
+	}
+	return value, true
+}
+
+func anyBlocked(branches []plan.BranchPlan) bool {
+	for _, branch := range branches {
+		if len(branch.Blockers) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func anyIncomplete(branches []plan.BranchPlan) bool {
+	for _, branch := range branches {
+		if branch.Incomplete {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(values []string, value string) bool {
+	for _, item := range values {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func short(oid string) string {
+	if len(oid) > 12 {
+		return oid[:12]
+	}
+	return oid
+}

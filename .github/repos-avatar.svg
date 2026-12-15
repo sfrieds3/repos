@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-labelledby="title">
+  <title id="title">repos: checkouts syncing with a Git remote</title>
+  <defs>
+    <linearGradient id="slate" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#203b45"/>
+      <stop offset="1" stop-color="#101e2a"/>
+    </linearGradient>
+    <linearGradient id="mint" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#c2fae2"/>
+      <stop offset="1" stop-color="#50bead"/>
+    </linearGradient>
+    <linearGradient id="ember" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#ffd7a8"/>
+      <stop offset="1" stop-color="#e8824f"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="4" y="4" width="232" height="232" rx="50" fill="url(#slate)" stroke="#36505b" stroke-width="2"/>
+  <circle cx="120" cy="120" r="88" fill="none" stroke="#34515b" stroke-width="1.5" stroke-dasharray="2 6"/>
+  <path d="M39 89h12m-6-6v12m145 52h12m-6-6v12" stroke="#54747b" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Two checkouts on the left, joined like panes in one session. -->
+  <g>
+    <rect x="38" y="62" width="66" height="44" rx="11" fill="#152e38" stroke="#3f626d" stroke-width="2"/>
+    <rect x="38" y="132" width="66" height="44" rx="11" fill="#152e38" stroke="#3f626d" stroke-width="2"/>
+    <circle cx="55" cy="84" r="4.5" fill="url(#mint)"/>
+    <path d="M55 88v40" stroke="#3f626d" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="55" cy="154" r="4.5" fill="url(#ember)"/>
+    <path d="M70 84h18M70 154h18" stroke="#54747b" stroke-width="3" stroke-linecap="round"/>
+    <path d="M70 84h10M70 154h10" stroke="url(#mint)" stroke-width="3" stroke-linecap="round"/>
+  </g>
+
+  <!-- The Git remote on the right, holding the shared history. -->
+  <rect x="148" y="82" width="62" height="74" rx="15" fill="#1b3742" stroke="#4a707b" stroke-width="2"/>
+  <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M176 99v42" stroke="url(#mint)" stroke-width="5"/>
+    <circle cx="176" cy="103" r="5.5" fill="url(#mint)" stroke="none"/>
+    <circle cx="176" cy="137" r="5.5" fill="url(#mint)" stroke="none"/>
+    <path d="M176 117c0 9 12 6 12 17" stroke="url(#ember)" stroke-width="4.5"/>
+    <circle cx="188" cy="139" r="4.5" fill="url(#ember)" stroke="none"/>
+  </g>
+
+  <!-- Synchronization arrows in both directions. -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M108 86c18 0 22 9 34 11" stroke="url(#mint)" stroke-width="4"/>
+    <path d="M136 93l8 4-8 5" stroke="url(#mint)" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M142 152c-18 0-22-9-34-11" stroke="url(#ember)" stroke-width="4"/>
+    <path d="M114 145l-8-4 8-5" stroke="url(#ember)" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+</svg>
