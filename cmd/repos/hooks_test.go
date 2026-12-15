@@ -142,3 +142,15 @@ post_sync = ['echo "$REPOS_CHECKOUT:$REPOS_UPDATED" > "$HOME/hooks.log"']
 		t.Fatal("hook ran in a checkout not listed in hooks.checkouts")
 	}
 }
+
+func TestHookOutputIsIndentedUnderItsHeader(t *testing.T) {
+	f := newFixture(t)
+	f.writeConfig([]string{"main"}, `
+[repos.demo.hooks]
+post_sync = ['printf "one\n\ntwo"', 'echo second']
+`, false)
+	f.commit(f.boxA, "box change")
+	out := f.mustCLI("sync", "demo")
+	want := "  hook: printf \"one\\n\\ntwo\"\n    one\n\n    two\n  hook: echo second\n    second\n"
+	contains(t, out, want)
+}
