@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/sfrieds3/repos/compare/v0.1.1...v0.1.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* accept list shorthand for post-sync hooks ([#4](https://github.com/sfrieds3/repos/issues/4)) ([2223482](https://github.com/sfrieds3/repos/commit/2223482da14e9f3cff2fd317cd89faa52446b1f7))
+
 ## [0.1.1](https://github.com/sfrieds3/repos/compare/v0.1.0...v0.1.1) (2026-12-15)
 
 
