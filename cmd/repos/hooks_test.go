@@ -154,3 +154,23 @@ post_sync = ['printf "one\n\ntwo"', 'echo second']
 	want := "  hook: printf \"one\\n\\ntwo\"\n    one\n\n    two\n  hook: echo second\n    second\n"
 	contains(t, out, want)
 }
+
+func TestHooksListShorthandUsesDefaults(t *testing.T) {
+	f := newFixture(t)
+	f.write(`[repos.demo]
+local = "~/demo"
+branches = ["main"]
+hooks = ['echo "$REPOS_MODE:$REPOS_UPDATED" > "$HOME/hooks.log"']
+
+[repos.demo.checkouts.box-a]
+host = "box-a"
+path = "~/demo's repo"
+
+[repos.demo.checkouts.box-b]
+host = "box-b"
+path = "~/demo"
+`)
+	f.commit(f.boxA, "box change")
+	f.mustCLI("sync", "demo")
+	equal(t, readFile(t, filepath.Join(f.home, "hooks.log")), "sync:main\n")
+}

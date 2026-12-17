@@ -131,7 +131,8 @@ type rawRepo struct {
 	Branches              []string               `toml:"branches"`
 	Checkouts             map[string]rawCheckout `toml:"checkouts"`
 	AllowDirtyFastForward bool                   `toml:"allow_dirty_fast_forward"`
-	Hooks                 *rawHooks              `toml:"hooks"`
+	// hooks is either a command list or a table; decode it lazily.
+	Hooks toml.Primitive `toml:"hooks"`
 }
 
 type rawCheckout struct {
@@ -158,21 +159,22 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
-		return nil, fmt.Errorf("unknown key: %s", undecoded[0])
-	}
 	if len(raw.Repos) == 0 {
 		return nil, errors.New("configure at least one repo under [repos.NAME]")
 	}
 	cfg := &Config{}
 	seen := map[string]bool{}
 	for _, name := range repoOrder(meta, raw.Repos) {
-		repo, err := parseRepo(name, raw.Repos[name])
+		repo, err := parseRepo(name, raw.Repos[name], &meta)
 		if err != nil {
 			return nil, err
 		}
 		cfg.Repos = append(cfg.Repos, repo)
 		seen[name] = true
+	}
+	// Checked after parsing so keys hidden behind toml.Primitive (hooks) count.
+	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
+		return nil, fmt.Errorf("unknown key: %s", undecoded[0])
 	}
 	return cfg, nil
 }
@@ -221,7 +223,7 @@ func checkedPath(value, label string) (string, error) {
 	return value, nil
 }
 
-func parseRepo(name string, raw rawRepo) (*Repo, error) {
+func parseRepo(name string, raw rawRepo, meta *toml.MetaData) (*Repo, error) {
 	if _, err := checkedName(name, "repo name"); err != nil {
 		return nil, err
 	}
@@ -288,8 +290,8 @@ func parseRepo(name string, raw rawRepo) (*Repo, error) {
 		return repo.Checkouts[1+i].Name < repo.Checkouts[1+j].Name
 	})
 
-	if raw.Hooks != nil {
-		hooks, err := parseHooks(name, raw.Hooks, repo.Checkouts)
+	if meta.IsDefined("repos", name, "hooks") {
+		hooks, err := parseHooks(name, meta, raw.Hooks, repo.Checkouts)
 		if err != nil {
 			return nil, err
 		}
@@ -298,7 +300,28 @@ func parseRepo(name string, raw rawRepo) (*Repo, error) {
 	return repo, nil
 }
 
-func parseHooks(name string, raw *rawHooks, checkouts []Checkout) (Hooks, error) {
+// parseHooks accepts either a command list (hooks = ["cmd", ...]) or the full
+// table form ([repos.NAME.hooks] with post_sync, when, checkouts, timeout).
+func parseHooks(name string, meta *toml.MetaData, primitive toml.Primitive, checkouts []Checkout) (Hooks, error) {
+	var commands []string
+	if err := meta.PrimitiveDecode(primitive, &commands); err == nil {
+		hooks := Hooks{When: "updated", Checkouts: []string{"local"}, Timeout: DefaultHookTimeout}
+		for _, command := range commands {
+			if strings.TrimSpace(command) == "" {
+				return Hooks{}, fmt.Errorf("%s.hooks entries must be nonempty", name)
+			}
+		}
+		hooks.PostSync = commands
+		return hooks, nil
+	}
+	var raw rawHooks
+	if err := meta.PrimitiveDecode(primitive, &raw); err != nil {
+		return Hooks{}, fmt.Errorf("%s.hooks must be a list of commands or a table: %v", name, err)
+	}
+	return parseHooksTable(name, &raw, checkouts)
+}
+
+func parseHooksTable(name string, raw *rawHooks, checkouts []Checkout) (Hooks, error) {
 	hooks := Hooks{When: "updated", Checkouts: []string{"local"}, Timeout: DefaultHookTimeout}
 	for _, command := range raw.PostSync {
 		if strings.TrimSpace(command) == "" {
