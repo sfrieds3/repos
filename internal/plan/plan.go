@@ -95,7 +95,7 @@ func (g *Graph) ImportTip(ctx context.Context, ref string, source Source) error 
 	if _, err := g.git(ctx, "cat-file", "-e", source.OID+"^{commit}"); err == nil {
 		return nil
 	}
-	ssh := git.QuoteArgs(append([]string{"ssh"}, append(append([]string{}, git.SSHOptions...), "--")...))
+	ssh := git.QuoteArgs(append([]string{"ssh"}, git.SSHOptions...))
 	if source.Name == g.repo.Remote {
 		out, err := git.CheckoutRun(ctx, g.repo.Local(), "ssh-command")
 		if err != nil {
