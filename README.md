@@ -48,6 +48,17 @@ Optional keys under `[repos.demo]`:
 
 ### Post-sync hooks
 
+The short form is a list of commands, run in the local checkout only after it moved:
+
+```toml
+[repos.demo]
+local = "~/code/demo"
+branches = ["main"]
+hooks = ["mise install", "pnpm install --frozen-lockfile"]
+```
+
+The table form adds control:
+
 ```toml
 [repos.demo.hooks]
 post_sync = ["mise install", "pnpm install --frozen-lockfile"]
