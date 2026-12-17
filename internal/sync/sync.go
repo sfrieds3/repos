@@ -318,7 +318,7 @@ func runHooks(ctx context.Context, repo *config.Repo, opts Options, updates Upda
 			continue
 		}
 		for _, command := range hooks.PostSync {
-			opts.Emit("  " + opts.Style.Dim("hook: "+command))
+			opts.Emit("  " + opts.Style.Dim("hook in "+checkout.Name+": "+command))
 			if err := runHook(ctx, repo, checkout, command, opts.Mode, branches, hooks.Timeout, opts.Out); err != nil {
 				opts.Emit("  " + opts.Style.Red(fmt.Sprintf("hook failed: %s: %v", command, err), false))
 				ok = false
