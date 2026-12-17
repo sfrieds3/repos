@@ -136,7 +136,8 @@ checkouts = ["box-b"]
 post_sync = ['echo "$REPOS_CHECKOUT:$REPOS_UPDATED" > "$HOME/hooks.log"']
 `, false)
 	f.commit(f.boxA, "box change")
-	f.mustCLI("sync", "demo")
+	out := f.mustCLI("sync", "demo")
+	contains(t, out, `  hook in box-b: echo "$REPOS_CHECKOUT:$REPOS_UPDATED" > "$HOME/hooks.log"`+"\n")
 	equal(t, readFile(t, filepath.Join(f.root, "box-b", "hooks.log")), "box-b:main\n")
 	if fileExists(t, filepath.Join(f.home, "hooks.log")) {
 		t.Fatal("hook ran in a checkout not listed in hooks.checkouts")

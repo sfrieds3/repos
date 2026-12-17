@@ -267,8 +267,12 @@ func runHooks(ctx context.Context, repo *config.Repo, opts Options, updates Upda
 		if hooks.When != "always" && len(branches) == 0 {
 			continue
 		}
+		header := "hook: "
+		if checkout.Host != "" {
+			header = "hook in " + checkout.Name + ": "
+		}
 		for _, command := range hooks.PostSync {
-			opts.Emit("  " + opts.Style.Dim("hook: "+command))
+			opts.Emit("  " + opts.Style.Dim(header+command))
 			if err := runHook(ctx, repo, checkout, command, opts.Mode, branches, hooks.Timeout, opts.Out); err != nil {
 				opts.Emit("  " + opts.Style.Red(fmt.Sprintf("hook failed: %s: %v", command, err), false))
 				ok = false
