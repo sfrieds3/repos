@@ -280,28 +280,29 @@ func BranchSources(repo *config.Repo, ref string, snapshots map[string]git.Snaps
 
 // Compare imports tips into the graph and returns pairwise distances.
 func Compare(ctx context.Context, graph *Graph, ref string, sources []Source) (map[[2]string]Count, error) {
-	oids := make([]string, 0, len(sources))
+	unique := make([]Source, 0, len(sources))
 	seen := map[string]bool{}
+	distances := map[[2]string]Count{}
 	for _, source := range sources {
-		if !seen[source.OID] {
-			oids = append(oids, source.OID)
-			seen[source.OID] = true
+		oid := source.OID
+		if !seen[oid] {
+			// Retain the first source for each tip, in inspection order.
+			unique = append(unique, source)
+			seen[oid] = true
+			distances[[2]string{oid, oid}] = Count{}
 		}
 	}
-	distances := map[[2]string]Count{}
-	for _, oid := range oids {
-		distances[[2]string{oid, oid}] = Count{}
-	}
-	if len(oids) < 2 {
+	if len(unique) < 2 {
 		return distances, nil
 	}
-	for _, source := range sources {
+	for _, source := range unique {
 		if err := graph.ImportTip(ctx, ref, source); err != nil {
 			return nil, err
 		}
 	}
-	for i, left := range oids {
-		for _, right := range oids[i+1:] {
+	for i, source := range unique {
+		for _, other := range unique[i+1:] {
+			left, right := source.OID, other.OID
 			count, err := graph.Distance(ctx, left, right)
 			if err != nil {
 				return nil, err
