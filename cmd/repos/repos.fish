@@ -16,6 +16,8 @@ for sub in status plan pull sync
     complete -c repos -n "__fish_seen_subcommand_from $sub" -l checkout -x -a '(repos list 2>/dev/null)' -d 'Include only this SSH checkout'
 end
 
+complete -c repos -n '__fish_seen_subcommand_from status' -l pending -d 'Show only repos with pending updates or blockers'
+
 for sub in pull sync
     complete -c repos -n "__fish_seen_subcommand_from $sub" -l all -d 'Apply to all configured repos'
     complete -c repos -n "__fish_seen_subcommand_from $sub" -l no-hooks -d 'Skip post-sync hooks'

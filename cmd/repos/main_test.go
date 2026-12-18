@@ -290,6 +290,11 @@ func TestStatusAllAndPlanDoNotMoveRefsOrWriteFetchHead(t *testing.T) {
 	status := f.mustCLI("status")
 	contains(t, status, "demo-app")
 	contains(t, status, "box-a: "+target[:12]+", +1/-0 vs origin")
+	pending := f.mustCLI("status", "--pending")
+	contains(t, pending, "demo\n")
+	contains(t, pending, "box-a: "+target[:12]+", +1/-0 vs origin")
+	notContains(t, pending, "demo-app")
+	equal(t, f.mustCLI("status", "demo", "--checkout", "box-b", "--pending"), "")
 	plan := f.mustCLI("plan", "demo")
 	contains(t, plan, "would fast-forward origin")
 	contains(t, plan, "would fast-forward box-b")
@@ -308,6 +313,15 @@ func TestStatusAllAndPlanDoNotMoveRefsOrWriteFetchHead(t *testing.T) {
 			t.Fatalf("%s wrote FETCH_HEAD", path)
 		}
 	}
+}
+
+func TestStatusPendingKeepsProbeFailuresVisible(t *testing.T) {
+	f := newFixture(t)
+	equal(t, f.mustCLI("status", "--pending"), "")
+	t.Setenv("DEMO_OFFLINE", "box-b")
+	status := f.failCLI(1, "status", "demo", "--pending")
+	contains(t, status, "demo\n")
+	contains(t, status, "box-b: unavailable")
 }
 
 func TestPublishSSHTipAndFastForwardEveryCheckout(t *testing.T) {
@@ -402,6 +416,7 @@ func TestDivergedTipsDoNotPublishOrUpdate(t *testing.T) {
 	local := f.commit(f.local, "laptop change")
 	box := f.commit(f.boxA, "box change")
 	contains(t, f.mustCLI("status"), "diverged histories")
+	contains(t, f.mustCLI("status", "--pending"), "diverged histories")
 	contains(t, f.failCLI(1, "plan"), "diverged histories")
 	contains(t, f.failCLI(1, "sync", "demo"), "no changes made")
 	equal(t, f.oid(f.local, "refs/heads/main"), local)
@@ -592,6 +607,9 @@ func TestSyncAndCheckoutRequireExplicitScope(t *testing.T) {
 		contains(t, f.failCLI(2, command), "requires exactly one repo or --all")
 	}
 	contains(t, f.failCLI(1, "status", "demo", "--checkout", "box"), "unknown SSH checkout")
+	for _, command := range []string{"plan", "pull", "sync"} {
+		contains(t, f.failCLI(2, command, "demo", "--pending"), "flag provided but not defined: -pending")
+	}
 }
 
 func TestColorOutputRespectsForceColorAndNoColor(t *testing.T) {

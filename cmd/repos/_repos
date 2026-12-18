@@ -2,7 +2,7 @@
 
 _repos() {
     local curcontext="$curcontext" state
-    local -a commands repos common
+    local -a commands repos common status_options
     local -A opt_args
 
     _arguments -C -0 \
@@ -35,7 +35,11 @@ _repos() {
                         '--no-hooks[skip post-sync hooks]' && return 0
                     ;;
                 status|plan)
+                    if [[ $words[1] == status ]]; then
+                        status_options=('--pending[show only repos with pending updates or blockers]')
+                    fi
                     _arguments '(- *)'{-h,--help}'[show help]' \
+                        "${status_options[@]}" \
                         '--checkout=[include only this SSH checkout]:checkout' \
                         '1:repository:->repository' && return 0
                     ;;
