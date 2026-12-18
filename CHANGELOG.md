@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.3](https://github.com/sfrieds3/repos/compare/v0.1.2...v0.1.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* remove trailing separator from SSH command ([2bd91ad](https://github.com/sfrieds3/repos/commit/2bd91ad10a29cfef333160c4191909b53fd139e7))
+
+
+### Performance
+
+* parallelize multi-repo pull and sync ([#6](https://github.com/sfrieds3/repos/issues/6)) ([a312dab](https://github.com/sfrieds3/repos/commit/a312dabdd0371f1675468dca9eb82d6798550635))
+
 ## [0.1.2](https://github.com/sfrieds3/repos/compare/v0.1.1...v0.1.2) (2026-12-17)
 
 
