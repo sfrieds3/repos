@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/sfrieds3/repos/compare/v0.1.3...v0.2.0) (2026-12-18)
+
+
+### Features
+
+* filter repos status to pending updates ([#10](https://github.com/sfrieds3/repos/issues/10)) ([f2a2126](https://github.com/sfrieds3/repos/commit/f2a2126f98bbc7abf573f653d497506ad1f5779e))
+
+
+### Performance
+
+* speed up status by borrowing local objects and fanning out ([#9](https://github.com/sfrieds3/repos/issues/9)) ([8fa05ad](https://github.com/sfrieds3/repos/commit/8fa05ada4fee6e2a708a43f55be381dbd1a15d5b))
+
 ## [0.1.3](https://github.com/sfrieds3/repos/compare/v0.1.2...v0.1.3) (2026-12-18)
 
 
