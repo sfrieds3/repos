@@ -126,4 +126,4 @@ Bash and fish scripts are available with `repos completion bash` and `repos comp
 
 ## Develop
 
-`mise install` installs the pinned Go version. `just build` builds `bin/repos`, `just test` runs the suite, and `just check` runs formatting, vet, race tests, and the cross-compile check that CI runs. The tests drive real Git repositories through an SSH transport double, so they need no network or remote hosts.
+`mise install` installs the pinned Go version. `just build` builds `bin/repos`, `just test` runs the suite, and `just check` runs formatting, vet, race tests, and the cross-compile check that CI runs. The tests drive real Git repositories through an SSH transport double, so they need no network or remote hosts. `just hooks` enables the local `commit-msg` check, and CI validates every commit in a pull request.

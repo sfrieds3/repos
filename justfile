@@ -26,3 +26,7 @@ check:
     for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do \
       GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/repos || exit 1; \
     done
+
+# Enable the repo's git hooks (conventional commit message check).
+hooks:
+    git config core.hooksPath .githooks
