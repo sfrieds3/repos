@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +33,13 @@ type Options struct {
 // Updates records which branches moved in each checkout.
 type Updates map[string][]string
 
+// branchWorkers and checkoutWorkers bound concurrency inside one repo, so a
+// multi-repo run does not open an unbounded number of Git connections.
+const (
+	branchWorkers   = 4
+	checkoutWorkers = 4
+)
+
 // Process inspects one repo and, in a write mode, applies its plan and hooks.
 // It reports whether the run succeeded.
 func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
@@ -47,11 +55,26 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 		return false
 	}
 	defer os.RemoveAll(scratch)
-	graph := plan.NewGraph(repo, filepath.Join(scratch, "graph.git"))
-	branches := make([]plan.BranchPlan, 0, len(refs))
-	for _, ref := range refs {
-		branches = append(branches, plan.Build(ctx, repo, ref, snapshots, url, upstream, graph, failures, opts.Mode))
+	// Write modes keep the unborrowed graph: publishing must not depend on
+	// objects that only a partial local clone could lazily supply.
+	graph := plan.NewGraph(repo, filepath.Join(scratch, "graph.git"), plan.GraphOptions{
+		Borrow: !opts.Mode.Write(),
+	})
+	// Branches are independent; the graph serializes the few shared writes
+	// (one-time init, per-import refs) so imports can overlap.
+	branches := make([]plan.BranchPlan, len(refs))
+	var branchGroup sync.WaitGroup
+	branchSlots := make(chan struct{}, branchWorkers)
+	for i, ref := range refs {
+		branchGroup.Add(1)
+		branchSlots <- struct{}{}
+		go func(i int, ref string) {
+			defer branchGroup.Done()
+			defer func() { <-branchSlots }()
+			branches[i] = plan.Build(ctx, repo, ref, snapshots, url, upstream, graph, failures, opts.Mode)
+		}(i, ref)
 	}
+	branchGroup.Wait()
 	if (opts.Mode == plan.Plan || opts.Mode == plan.Sync) && !anyBlocked(branches) {
 		var publishing []int
 		for i, branch := range branches {
@@ -103,15 +126,32 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 }
 
 func collect(ctx context.Context, repo *config.Repo, refs []string) (map[string]git.Snapshot, string, map[string]string, []string) {
+	// Snapshots are read-only and independent per checkout, so overlap them.
+	type snapshotResult struct {
+		state git.Snapshot
+		err   error
+	}
+	results := make([]snapshotResult, len(repo.Checkouts))
+	var group sync.WaitGroup
+	slots := make(chan struct{}, checkoutWorkers)
+	for i, checkout := range repo.Checkouts {
+		group.Add(1)
+		slots <- struct{}{}
+		go func(i int, checkout config.Checkout) {
+			defer group.Done()
+			defer func() { <-slots }()
+			results[i].state, results[i].err = git.ReadSnapshot(ctx, checkout)
+		}(i, checkout)
+	}
+	group.Wait()
 	var failures []string
 	snapshots := map[string]git.Snapshot{}
-	for _, checkout := range repo.Checkouts {
-		state, ok := probe(&failures, checkout.Name, func() (git.Snapshot, error) {
-			return git.ReadSnapshot(ctx, checkout)
-		})
-		if ok {
-			snapshots[checkout.Name] = state
+	for i, checkout := range repo.Checkouts {
+		if results[i].err != nil {
+			failures = append(failures, checkout.Name+": "+results[i].err.Error())
+			continue
 		}
+		snapshots[checkout.Name] = results[i].state
 	}
 	var url string
 	var upstream map[string]string

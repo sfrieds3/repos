@@ -9,7 +9,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sfrieds3/repos/internal/config"
@@ -57,18 +60,62 @@ type BranchPlan struct {
 // Graph is a private bare repository used to compare commits without touching
 // any checkout.
 type Graph struct {
-	repo        *config.Repo
-	path        string
-	initialized bool
+	repo       *config.Repo
+	path       string
+	opts       GraphOptions
+	initOnce   sync.Once
+	initErr    error
+	seq        atomic.Uint64
+	format     string
+	alternates bool
+}
+
+// GraphOptions tunes what an inspection graph downloads.
+type GraphOptions struct {
+	// Borrow lets the graph read objects from the local checkout through an
+	// alternates file, so tips already present locally need no fetch.
+	Borrow bool
 }
 
 // NewGraph returns a graph backed by a temporary bare repo at path.
-func NewGraph(repo *config.Repo, path string) *Graph {
-	return &Graph{repo: repo, path: path}
+func NewGraph(repo *config.Repo, path string, opts GraphOptions) *Graph {
+	return &Graph{repo: repo, path: path, opts: opts}
 }
 
 // Path is the bare repository on disk.
 func (g *Graph) Path() string { return g.path }
+
+// borrow points the graph's object store at the local checkout through an
+// alternates file, so tips that already exist there are usable without a
+// fetch. Best effort: on any failure the graph just fetches normally.
+func (g *Graph) borrow(ctx context.Context) {
+	if !g.opts.Borrow || g.repo.Local().Host != "" {
+		return
+	}
+	// A partial clone can lack objects for commits it still names, so its
+	// object store is not a safe source for ancestry comparisons.
+	partial, err := git.CheckoutRun(ctx, g.repo.Local(), "is-partial")
+	if err != nil || strings.TrimSpace(partial) != "false" {
+		return
+	}
+	out, err := git.CheckoutRun(ctx, g.repo.Local(), "object-dir")
+	if err != nil {
+		return
+	}
+	dir := strings.TrimSpace(out)
+	// The alternates file is line-oriented: a multiline or relative path
+	// would silently point the graph somewhere unexpected.
+	if dir == "" || strings.ContainsAny(dir, "\r\n") || !filepath.IsAbs(dir) {
+		return
+	}
+	info := filepath.Join(g.path, "objects", "info")
+	if err := os.MkdirAll(info, 0o777); err != nil {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(dir+"\n"), 0o666); err == nil {
+		g.alternates = true
+	}
+}
 
 func (g *Graph) git(ctx context.Context, args ...string) (string, error) {
 	return git.Run(ctx, g.repo.Local().Path, 30*time.Second,
@@ -80,19 +127,54 @@ var fetchOptions = []string{
 	"--no-auto-gc", "--no-prune", "--no-prune-tags", "--refmap=",
 }
 
-// ImportTip makes one tip available in the graph, fetching it if needed.
-func (g *Graph) ImportTip(ctx context.Context, ref string, source Source) error {
-	if !g.initialized {
+// borrowed reports whether oid can be used without a fetch because the local
+// checkout already has it. The probe deliberately reads the checkout's own
+// object store, not the graph's: objects another branch fetched are in the
+// graph too, and skipping validation for them would make the outcome depend on
+// worker scheduling. Lazy fetching is disabled so inspection never writes.
+func (g *Graph) borrowed(ctx context.Context, oid string) bool {
+	if !g.alternates || g.repo.Local().Host != "" {
+		return false
+	}
+	_, err := git.CheckoutRun(ctx, g.repo.Local(), "has-commit", oid)
+	return err == nil
+}
+
+// ensure initializes the graph repository exactly once, even when several
+// branches import tips concurrently.
+func (g *Graph) ensure(ctx context.Context, source Source) error {
+	g.initOnce.Do(func() {
 		format := "sha1"
 		if len(source.OID) == 64 {
 			format = "sha256"
 		}
 		if _, err := git.Run(ctx, "", 30*time.Second, "git", "init", "--bare", "--template=", "--object-format="+format, g.path); err != nil {
-			return err
+			g.initErr = err
+			return
 		}
-		g.initialized = true
+		g.format = format
+		g.borrow(ctx)
+	})
+	if g.initErr != nil {
+		return g.initErr
 	}
-	if _, err := g.git(ctx, "cat-file", "-e", source.OID+"^{commit}"); err == nil {
+	format := "sha1"
+	if len(source.OID) == 64 {
+		format = "sha256"
+	}
+	if g.format != format {
+		return fmt.Errorf("mixed object formats across endpoints; use one hash algorithm everywhere")
+	}
+	return nil
+}
+
+// ImportTip makes one tip available in the graph, fetching it if needed. It is
+// safe to call from several branches at once: each import uses its own ref.
+func (g *Graph) ImportTip(ctx context.Context, ref string, source Source) error {
+	if err := g.ensure(ctx, source); err != nil {
+		return err
+	}
+	if g.borrowed(ctx, source.OID) {
 		return nil
 	}
 	ssh := git.QuoteArgs(append([]string{"ssh"}, git.SSHOptions...))
@@ -117,11 +199,12 @@ func (g *Graph) ImportTip(ctx context.Context, ref string, source Source) error 
 		args = append([]string{"-c", "core.sshCommand=" + ssh}, args...)
 	}
 	args = append(args, fetchOptions...)
-	args = append(args, "--", source.URL, "+"+ref+":refs/repos/import")
+	importRef := fmt.Sprintf("refs/repos/import/%d", g.seq.Add(1))
+	args = append(args, "--", source.URL, "+"+ref+":"+importRef)
 	if _, err := g.git(ctx, args...); err != nil {
 		return err
 	}
-	oid, err := g.git(ctx, "rev-parse", "refs/repos/import")
+	oid, err := g.git(ctx, "rev-parse", importRef)
 	if err != nil {
 		return err
 	}
