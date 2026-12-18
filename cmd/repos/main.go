@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -151,48 +152,73 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 		return 1
 	}
 	st := style.Style{Enabled: style.UseColor(os.Stdout)}
-	runOpts := func(emit func(string)) reposync.Options {
-		return reposync.Options{Mode: mode, Style: st, Emit: emit, Out: stdout, NoHooks: opts.noHooks}
+	process := func(repo *config.Repo, out io.Writer) bool {
+		emit := func(line string) { fmt.Fprintln(out, line) }
+		return reposync.Process(ctx, repo, reposync.Options{Mode: mode, Style: st, Emit: emit, Out: out, NoHooks: opts.noHooks})
 	}
-	results := make([]bool, 0, len(repos))
-	if write || len(repos) == 1 || opts.repo != "" {
-		for _, repo := range repos {
-			emit := func(line string) { fmt.Fprintln(stdout, line) }
-			results = append(results, reposync.Process(ctx, repo, runOpts(emit)))
+	workers := 6
+	if write {
+		workers = 3 // Keep concurrent write and SSH load lower than for inspection.
+		if sharedCheckouts(repos) {
+			workers = 1
 		}
-	} else {
-		// Inspection across repos is independent; run a bounded number at once
-		// and print each repo's block as it finishes.
-		const workers = 6
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, workers)
-		repoResults := make([]bool, len(repos))
-		for i, repo := range repos {
-			wg.Add(1)
-			slots <- struct{}{}
-			go func(i int, repo *config.Repo) {
-				defer wg.Done()
-				defer func() { <-slots }()
-				var lines []string
-				ok := reposync.Process(ctx, repo, runOpts(func(line string) { lines = append(lines, line) }))
-				mu.Lock()
-				defer mu.Unlock()
-				if len(lines) > 0 {
-					fmt.Fprintln(stdout, strings.Join(lines, "\n"))
-				}
-				repoResults[i] = ok
-			}(i, repo)
-		}
-		wg.Wait()
-		results = repoResults
 	}
-	for _, ok := range results {
+	for _, ok := range processRepos(repos, workers, write, stdout, process) {
 		if !ok {
 			return 1
 		}
 	}
 	return 0
+}
+
+// sharedCheckouts detects configured overlap, including symlinks to the same
+// local checkout. SSH aliases and other remote path spellings are not resolved.
+func sharedCheckouts(repos []*config.Repo) bool {
+	if len(repos) < 2 {
+		return false
+	}
+	owners := make(map[[2]string]*config.Repo)
+	for _, repo := range repos {
+		for _, checkout := range repo.Checkouts {
+			path := checkout.Path
+			if checkout.Host == "" {
+				if real, err := filepath.EvalSymlinks(path); err == nil {
+					path = real
+				}
+			}
+			key := [2]string{checkout.Host, filepath.Clean(path)}
+			if owner := owners[key]; owner != nil && owner != repo {
+				return true
+			}
+			owners[key] = repo
+		}
+	}
+	return false
+}
+
+// processRepos limits active repo operations independently of which repo owns stdout.
+func processRepos(repos []*config.Repo, workers int, live bool, stdout io.Writer, process func(*config.Repo, io.Writer) bool) []bool {
+	results := make([]bool, len(repos))
+	if workers == 1 || len(repos) <= 1 {
+		for i, repo := range repos {
+			results[i] = process(repo, stdout)
+		}
+		return results
+	}
+	output := repoOutputQueue{stdout: stdout, live: live}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, workers)
+	for i, repo := range repos {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			out := repoOutput{queue: &output}
+			results[i] = process(repo, &out)
+			out.finish()
+		})
+	}
+	wg.Wait()
+	return results
 }
 
 // splitArgs separates flags from positional arguments. --checkout is the only

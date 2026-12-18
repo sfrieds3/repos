@@ -155,6 +155,40 @@ post_sync = ['printf "one\n\ntwo"', 'echo second']
 	contains(t, out, want)
 }
 
+func TestAllWritesRunHooksConcurrentlyWithoutInterleaving(t *testing.T) {
+	for _, mode := range []string{"pull", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			otherOrigin := f.path("other.git")
+			f.git(f.root, "clone", "--bare", f.origin, otherOrigin)
+			f.git(f.home, "clone", otherOrigin, "demo-app")
+			f.write(`
+[repos.demo]
+local = "~/demo"
+branches = ["main"]
+[repos.demo.hooks]
+when = "always"
+timeout = 10
+post_sync = ['echo demo-start; touch "$HOME/demo-ready"; until test -f "$HOME/app-ready"; do sleep 0.05; done; echo demo-end']
+
+[repos.demo-app]
+local = "~/demo-app"
+branches = ["main"]
+[repos.demo-app.hooks]
+when = "always"
+timeout = 10
+post_sync = ['echo app-start; touch "$HOME/app-ready"; until test -f "$HOME/demo-ready"; do sleep 0.05; done; echo app-end; exit 9']
+`)
+			out := f.failCLI(1, mode, "--all")
+			// Each hook must start before the other can finish. Their output
+			// must still be grouped, and the failed hook must set the exit code.
+			contains(t, out, "\n    demo-start\n    demo-end\n")
+			contains(t, out, "\n    app-start\n    app-end\n")
+			contains(t, out, "exit status 9")
+		})
+	}
+}
+
 func TestHooksListShorthandUsesDefaults(t *testing.T) {
 	f := newFixture(t)
 	f.write(`[repos.demo]

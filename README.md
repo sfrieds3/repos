@@ -104,6 +104,8 @@ repos completion zsh                          # Print a completion script
 
 Publishing uses the laptop's named Git remote and requires one push URL matching its fetch URL. A box that needs new objects fetches them from the same named remote in its own Git config and needs its own read access. SSH uses your aliases and normal host-key verification; set up non-interactive auth in advance. No agent forwarding is requested by `repos`.
 
+`pull --all` and `sync --all` process up to three independent repos at once. Output stays grouped by repo: one repo streams at a time, and other repos buffer their output until it's their turn. A failure in one repo doesn't stop the others, but the command exits nonzero. Configured checkouts with matching hosts and paths (including local symlinks) make the batch run serially. For entries that share Git state through other aliases, linked worktrees, or a common upstream, run them separately if they need to be updated in a particular order.
+
 Updates across hosts are not atomic. If a later update fails, earlier successful updates stay in place; run `status` and retry after fixing the blocker. Avoid switching branches or running other Git writes on the same checkouts while a pull or sync is running.
 
 ## Zsh completion
