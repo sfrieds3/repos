@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,11 +24,12 @@ import (
 
 // Options controls one repo's run.
 type Options struct {
-	Mode    plan.Mode
-	Style   style.Style
-	Emit    func(string)
-	Out     io.Writer
-	NoHooks bool
+	Mode        plan.Mode
+	Style       style.Style
+	Emit        func(string)
+	Out         io.Writer
+	NoHooks     bool
+	PendingOnly bool // Status only: omit repos with no updates or blockers.
 }
 
 // Updates records which branches moved in each checkout.
@@ -91,6 +93,9 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 				branches[i].Blockers = append(branches[i].Blockers, pushFailures...)
 			}
 		}
+	}
+	if opts.PendingOnly && len(failures) == 0 && !slices.ContainsFunc(branches, needsAttention) {
+		return true
 	}
 	opts.Emit(st.Bold(repo.Name))
 	for _, branch := range branches {
@@ -435,6 +440,10 @@ func probe[T any](failures *[]string, label string, fn func() (T, error)) (T, bo
 		return zero, false
 	}
 	return value, true
+}
+
+func needsAttention(branch plan.BranchPlan) bool {
+	return len(branch.Updates) > 0 || len(branch.Blockers) > 0 || branch.Incomplete
 }
 
 func anyBlocked(branches []plan.BranchPlan) bool {

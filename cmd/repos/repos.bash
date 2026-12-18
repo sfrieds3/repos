@@ -15,6 +15,7 @@ _repos() {
                 COMPREPLY=($(compgen -W "$(repos list 2>/dev/null)" -- "$cur"))
             elif [[ $cur == -* ]]; then
                 local options='--checkout --help'
+                [[ $command == status ]] && options+=' --pending'
                 [[ $command == pull || $command == sync ]] && options+=' --all --no-hooks'
                 COMPREPLY=($(compgen -W "$options" -- "$cur"))
             elif [[ $command == status || $command == plan || $prev != --all ]]; then

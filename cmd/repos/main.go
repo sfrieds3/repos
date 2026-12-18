@@ -28,7 +28,7 @@ const usageText = `repos synchronizes committed Git history across checkouts.
 
 Usage:
   repos [--config FILE] list
-  repos [--config FILE] status [REPO] [--checkout NAME]
+  repos [--config FILE] status [REPO] [--checkout NAME] [--pending]
   repos [--config FILE] plan [REPO] [--checkout NAME]
   repos [--config FILE] pull (REPO|--all) [--checkout NAME] [--no-hooks]
   repos [--config FILE] sync (REPO|--all) [--checkout NAME] [--no-hooks]
@@ -106,10 +106,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 type scope struct {
-	repo     string
-	all      bool
-	checkout string
-	noHooks  bool
+	repo        string
+	all         bool
+	checkout    string
+	noHooks     bool
+	pendingOnly bool
 }
 
 func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []string, stdout, stderr io.Writer) int {
@@ -118,6 +119,9 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 	flags.Usage = func() { fmt.Fprint(stderr, usageText) }
 	var opts scope
 	flags.StringVar(&opts.checkout, "checkout", "", "include only this named box, plus local and the Git remote")
+	if mode == plan.Status {
+		flags.BoolVar(&opts.pendingOnly, "pending", false, "show only repos with pending updates or blockers")
+	}
 	write := mode == plan.Pull || mode == plan.Sync
 	if write {
 		flags.BoolVar(&opts.all, "all", false, "apply to all configured repos")
@@ -154,7 +158,7 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 	st := style.Style{Enabled: style.UseColor(os.Stdout)}
 	process := func(repo *config.Repo, out io.Writer) bool {
 		emit := func(line string) { fmt.Fprintln(out, line) }
-		return reposync.Process(ctx, repo, reposync.Options{Mode: mode, Style: st, Emit: emit, Out: out, NoHooks: opts.noHooks})
+		return reposync.Process(ctx, repo, reposync.Options{Mode: mode, Style: st, Emit: emit, Out: out, NoHooks: opts.noHooks, PendingOnly: opts.pendingOnly})
 	}
 	workers := 6
 	if write {

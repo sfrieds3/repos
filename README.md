@@ -86,6 +86,7 @@ Each hook runs through `sh -c` in the checkout, with output streamed and these v
 ```sh
 repos list                                    # List configured repo names without contacting any checkout
 repos status                                  # Check all configured repos live
+repos status --pending                        # Show only repos with pending updates or blockers
 repos status demo                             # Show one repo's tips and ahead/behind counts
 repos plan demo                               # Preview sync without changing any checkout
 repos pull demo                               # Fast-forward from origin, never push
@@ -97,6 +98,8 @@ repos completion zsh                          # Print a completion script
 ```
 
 `status` and `plan` read live refs; if tips differ, they compare commits in a temporary Git repository, never in your checkouts. `status` exits 1 if a probe or ancestry comparison is incomplete; observed divergence or a dirty checkout alone doesn't make `status` fail. `plan`, `pull`, and `sync` exit 1 if an included repo is blocked.
+
+`status --pending` omits repos whose included branches are already in sync and have no blockers. It shows the full status of any repo with pending fast-forwards or blockers (including divergence and probe failures), and keeps the same exit codes as `status`.
 
 `pull` fast-forwards the configured branches in local and SSH checkouts to the named Git remote. It leaves checkout branches that are already ahead alone, and a diverged branch blocks the repo. It never pushes. Use `pull demo --checkout box-a` to include only local, the Git remote, and `box-a`.
 
