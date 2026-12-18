@@ -177,6 +177,7 @@ func (g *Graph) ImportTip(ctx context.Context, ref string, source Source) error 
 	if g.borrowed(ctx, source.OID) {
 		return nil
 	}
+	args := []string{"fetch"}
 	ssh := git.QuoteArgs(append([]string{"ssh"}, git.SSHOptions...))
 	if source.Name == g.repo.Remote {
 		out, err := git.CheckoutRun(ctx, g.repo.Local(), "ssh-command")
@@ -193,8 +194,10 @@ func (g *Graph) ImportTip(ctx context.Context, ref string, source Source) error 
 		case os.Getenv("GIT_SSH") != "":
 			ssh = ""
 		}
+	} else if checkout, ok := g.repo.Checkout(source.Name); ok && checkout.Host != "" {
+		// Managed SSH checkouts require Git, not a standalone git-upload-pack on PATH.
+		args = append(args, "--upload-pack=git upload-pack")
 	}
-	args := []string{"fetch"}
 	if ssh != "" {
 		args = append([]string{"-c", "core.sshCommand=" + ssh}, args...)
 	}

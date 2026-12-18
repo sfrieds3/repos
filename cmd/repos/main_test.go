@@ -13,6 +13,7 @@ import (
 
 // fakeSSH is an SSH transport double: it ignores ssh options, honors
 // DEMO_OFFLINE, and runs the remote command in $DEMO_ROOT/<host> as HOME.
+// Box hosts expose only the Git subcommand; home acts as a configured Git remote.
 const fakeSSH = `#!/bin/sh
 while [ $# -gt 0 ]; do
     case $1 in
@@ -30,6 +31,15 @@ fi
 HOME="$DEMO_ROOT/$host"
 export HOME
 cd "$HOME" || exit 1
+case "$host:$*" in
+    box-*:git-upload-pack\ *)
+        echo 'git-upload-pack is not on the checkout PATH' >&2
+        exit 127 ;;
+    home:git\ upload-pack\ *)
+        echo 'configured remote expected the default upload-pack command' >&2
+        exit 1 ;;
+    home:git-upload-pack\ *) exec sh -c "git ${*#git-}" ;;
+esac
 exec sh -c "$*"
 `
 
@@ -267,6 +277,18 @@ func equal[T comparable](t *testing.T, got, want T) {
 	if got != want {
 		t.Fatalf("got %v, want %v", got, want)
 	}
+}
+
+func TestStatusUsesGitUploadPackOnlyForSSHCheckouts(t *testing.T) {
+	f := newFixture(t)
+	// Both SSH tips must be fetched: neither is in the local object store.
+	f.commit(f.boxA, "origin change")
+	f.git(f.boxA, "push", "origin", "main")
+	f.git(f.local, "remote", "set-url", "origin", "home:"+f.origin)
+	target := f.commit(f.boxA, "box change")
+
+	status := f.mustCLI("status", "demo")
+	contains(t, status, "box-a: "+target[:12]+", +1/-0 vs origin")
 }
 
 func TestStatusAllAndPlanDoNotMoveRefsOrWriteFetchHead(t *testing.T) {
