@@ -236,12 +236,14 @@ func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, g
 		if tips[ref] != old {
 			return updates, fmt.Errorf("%s: %s moved since planning; rerun repos", repo.Remote, ref)
 		}
+		remoteTip := old
 		if contains(branch.Updates, repo.Remote) {
 			if _, err := git.CheckoutRun(ctx, repo.Local(), "publish", repo.Remote, old, target, ref, filepath.Join(graph.Path(), "objects")); err != nil {
 				return updates, err
 			}
 			emit("  " + st.Green(fmt.Sprintf("published %s to %s: %s → %s", name, repo.Remote, short(old), short(target)), false))
 			updates[repo.Remote] = append(updates[repo.Remote], name)
+			remoteTip = target // A successful leased publish confirms the new remote tip.
 		}
 		for _, checkout := range repo.Checkouts {
 			if !contains(branch.Updates, checkout.Name) {
@@ -257,6 +259,9 @@ func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, g
 			}
 			emit("  " + st.Green(fmt.Sprintf("updated %s %s: %s → %s", checkout.Name, name, short(old), short(target)), false))
 			updates[checkout.Name] = append(updates[checkout.Name], name)
+			if _, err := git.CheckoutRun(ctx, checkout, "track", ref, target, repo.Remote, remoteTip); err != nil {
+				return updates, fmt.Errorf("%s: could not update remote-tracking refs for %s: %v", checkout.Name, ref, err)
+			}
 		}
 	}
 	return updates, nil

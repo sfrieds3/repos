@@ -247,6 +247,7 @@ advance)
     fi
     [ "$(git show-ref --verify --hash "$ref")" = "$target" ] || { echo 'branch did not reach planned tip' >&2; exit 1; }
     ;;
+` + trackRemoteScript + `
 publish)
     remote=$2; old=$3; target=$4; ref=$5; objects=$6
     export GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
@@ -274,6 +275,58 @@ object-dir)
 ssh-command) printf '%s\n' "${GIT_SSH_COMMAND-}"; git config --get core.sshCommand || [ "$?" -eq 1 ];;
 *) git "$@";;
 esac
+`
+
+// trackRemoteScript adds the remote-tracking operation to checkoutScript.
+const trackRemoteScript = `
+track)
+    ref=$2; target=$3; remote=$4; remote_tip=$5
+    [ "$(git show-ref --verify --hash "$ref")" = "$target" ] || { echo 'branch moved since advance; rerun repos' >&2; exit 1; }
+
+    # Map the branch through this checkout's fetch refspecs, but write the
+    # already-confirmed OID, not whatever a new fetch might observe.
+    specs=$(git config --get-all "remote.$remote.fetch") || { [ "$?" -eq 1 ] && exit 0; exit 1; }
+    match_source() {
+        case "$1" in
+            *\**)
+                prefix=${1%%\**}; suffix=${1#*\*}
+                case "$ref" in
+                    "$prefix"*"$suffix") wildcard=${ref#"$prefix"}; wildcard=${wildcard%"$suffix"} ;;
+                    *) return 1 ;;
+                esac ;;
+            *) [ "$ref" = "$1" ] || [ "${ref#refs/heads/}" = "$1" ] ;;
+        esac
+    }
+    while IFS= read -r spec; do
+        case "$spec" in
+            ^*) if match_source "${spec#^}"; then exit 0; fi ;;
+        esac
+    done <<EOF
+$specs
+EOF
+    while IFS= read -r spec; do
+        spec=${spec#+}
+        case "$spec" in
+            ^*|*:) continue ;;
+            *:refs/remotes/*) ;;
+            *) continue ;;
+        esac
+        match_source "${spec%%:*}" || continue
+        tracking=${spec#*:}
+        case "$tracking" in *\**) tracking=${tracking%%\**}$wildcard${tracking#*\*} ;; esac
+        # This is a fast-forward-only cache update, even for a forced refspec.
+        # Never follow symbolic refs (for example a remote's HEAD alias).
+        if git symbolic-ref --quiet "$tracking" >/dev/null; then continue; fi
+        previous=$(git rev-parse --verify --quiet "$tracking") || [ "$?" -eq 1 ]
+        if [ "$previous" = "$remote_tip" ]; then continue; fi
+        if [ -n "$previous" ]; then
+            git merge-base --is-ancestor "$previous" "$remote_tip" || { [ "$?" -eq 1 ] && continue; exit 1; }
+        fi
+        git update-ref --no-deref -m 'repos: advance remote-tracking ref' "$tracking" "$remote_tip" "$previous"
+    done <<EOF
+$specs
+EOF
+    ;;
 `
 
 // Quote renders one argument safe for a POSIX shell.

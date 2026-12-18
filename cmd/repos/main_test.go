@@ -335,6 +335,9 @@ func TestPublishSSHTipAndFastForwardEveryCheckout(t *testing.T) {
 	for _, path := range []string{f.local, f.boxA, f.boxB} {
 		equal(t, readFile(t, filepath.Join(path, "tracked.txt")), "box change")
 	}
+	for _, path := range []string{f.local, f.boxB} {
+		equal(t, f.oid(path, "refs/remotes/origin/main"), target)
+	}
 	contains(t, f.mustCLI("sync", "demo"), "in sync")
 }
 
@@ -375,12 +378,75 @@ func TestPullAdvancesInactiveBranchesAndLeavesAheadCheckoutAlone(t *testing.T) {
 	f.mustCLI("pull", "--all")
 	for _, path := range []string{f.local, f.boxB} {
 		equal(t, f.oid(path, ref), target)
+		equal(t, f.oid(path, "refs/remotes/origin/work/demo"), target)
 		equal(t, f.git(path, "branch", "--show-current"), "main")
 		equal(t, readFile(t, filepath.Join(path, "tracked.txt")), "base")
 	}
 	equal(t, f.oid(f.boxA, ref), ahead)
 	equal(t, f.oid(f.origin, ref), target)
 	contains(t, f.mustCLI("pull", "demo"), "nothing to pull")
+}
+
+func TestPullUsesCheckoutFetchMappings(t *testing.T) {
+	f := newFixture(t)
+	f.write(`[repos.demo]
+local = "~/demo"
+remote = "upstream"
+branches = ["main"]
+[repos.demo.checkouts.box-a]
+host = "box-a"
+path = "~/demo's repo"
+[repos.demo.checkouts.box-b]
+host = "box-b"
+path = "~/demo"
+`)
+	for _, path := range []string{f.local, f.boxA, f.boxB} {
+		f.git(path, "remote", "add", "upstream", f.origin)
+	}
+	mapped := "refs/remotes/mirror/pinned-main"
+	f.git(f.local, "config", "remote.upstream.fetch", "+refs/heads/*:refs/remotes/mirror/pinned-*")
+	f.git(f.local, "update-ref", mapped, f.baseOID)
+	f.git(f.boxA, "config", "--add", "remote.upstream.fetch", "^refs/heads/main")
+	target := f.commit(f.boxB, "published change")
+	f.git(f.boxB, "push", "origin", "main")
+	ahead := f.commit(f.boxB, "checkout-only change")
+
+	f.mustCLI("status", "demo")
+	f.mustCLI("plan", "demo")
+	equal(t, f.oid(f.local, mapped), f.baseOID)
+	f.mustCLI("pull", "demo")
+	equal(t, f.oid(f.local, "HEAD"), target)
+	equal(t, f.oid(f.local, mapped), target)
+	equal(t, f.oid(f.local, "refs/remotes/origin/main"), f.baseOID)
+	equal(t, f.oid(f.boxA, "HEAD"), target)
+	equal(t, f.git(f.boxA, "for-each-ref", "refs/remotes/upstream"), "")
+	equal(t, f.oid(f.boxB, "HEAD"), ahead)
+	equal(t, f.oid(f.origin, "refs/heads/main"), target)
+	for _, path := range []string{f.local, f.boxA, f.boxB} {
+		if _, err := os.Stat(filepath.Join(path, ".git/FETCH_HEAD")); !os.IsNotExist(err) {
+			t.Fatalf("%s wrote FETCH_HEAD", path)
+		}
+	}
+}
+
+func TestPullLeavesNonFastForwardAndSymbolicTrackingRefsAlone(t *testing.T) {
+	f := newFixture(t)
+	tracking := "refs/remotes/origin/main"
+	alias := "refs/remotes/origin/alias"
+	f.git(f.local, "switch", "-c", "other")
+	diverged := f.commit(f.local, "unrelated change")
+	f.git(f.local, "switch", "main")
+	f.git(f.local, "update-ref", tracking, diverged)
+	f.git(f.local, "symbolic-ref", alias, "refs/heads/other")
+	f.git(f.local, "config", "--add", "remote.origin.fetch", "+refs/heads/main:"+alias)
+	target := f.commit(f.boxA, "published change")
+	f.git(f.boxA, "push", "origin", "main")
+
+	f.mustCLI("pull", "demo")
+	equal(t, f.oid(f.local, "HEAD"), target)
+	equal(t, f.oid(f.local, tracking), diverged)
+	equal(t, f.git(f.local, "symbolic-ref", alias), "refs/heads/other")
+	equal(t, f.oid(f.local, alias), diverged)
 }
 
 func TestPullBlocksDivergenceUnlessCheckoutIsExcluded(t *testing.T) {
