@@ -21,4 +21,4 @@
 ## Checks
 
 - `mise install` installs the pinned Go version. `just build`, `just test`, `just check`.
-- Use Conventional Commit titles for PRs; release-please versions from the squash commit.
+- Use Conventional Commit titles for PRs; release-please versions from the squash commit. `just hooks` enables the local commit-msg check.
