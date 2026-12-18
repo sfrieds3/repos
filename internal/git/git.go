@@ -255,6 +255,22 @@ publish)
     git -c "remote.$remote.mirror=false" push --no-follow-tags --recurse-submodules=no \
         "--force-with-lease=$ref:$old" -- "$remote" "$target:$ref"
     ;;
+has-commit)
+    GIT_NO_LAZY_FETCH=1 git cat-file -e "$2^{commit}"
+    ;;
+is-partial)
+    if git config --get extensions.partialClone >/dev/null 2>&1 ||
+        git config --get-regexp '^remote\..*\.promisor$' | grep -q true; then
+        echo true
+    else
+        echo false
+    fi
+    ;;
+object-dir)
+    common=$(git rev-parse --git-common-dir)
+    dir=$(cd "$common" && pwd -P)
+    printf '%s\n' "$dir/objects"
+    ;;
 ssh-command) printf '%s\n' "${GIT_SSH_COMMAND-}"; git config --get core.sshCommand || [ "$?" -eq 1 ];;
 *) git "$@";;
 esac
