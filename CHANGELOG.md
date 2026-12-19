@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.1](https://github.com/sfrieds3/repos/compare/v0.2.0...v0.2.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* advance remote-tracking refs with checkouts ([#14](https://github.com/sfrieds3/repos/issues/14)) ([dd28d34](https://github.com/sfrieds3/repos/commit/dd28d34687f680944f21736d08341182572afae7))
+* invoke git upload-pack for SSH checkout tip imports ([#13](https://github.com/sfrieds3/repos/issues/13)) ([9cd9df8](https://github.com/sfrieds3/repos/commit/9cd9df815ac15ba4c26347b15075656b43f3b2ea))
+
+
+### Performance
+
+* deduplicate comparison tip imports by OID ([#12](https://github.com/sfrieds3/repos/issues/12)) ([cc3d30a](https://github.com/sfrieds3/repos/commit/cc3d30aa638803849be7f3949124fa98d4d9cb49))
+
 ## [0.2.0](https://github.com/sfrieds3/repos/compare/v0.1.3...v0.2.0) (2026-12-18)
 
 
