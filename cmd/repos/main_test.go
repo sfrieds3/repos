@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// fakeSSH is an SSH transport double: it ignores ssh options, honors
-// DEMO_OFFLINE, and runs the remote command in $DEMO_ROOT/<host> as HOME.
+// fakeSSH ignores ssh options and runs commands in $DEMO_ROOT/<host> as HOME.
+// DEMO_OFFLINE blocks all commands; DEMO_NO_FETCH blocks only fetches.
 // Box hosts expose only the Git subcommand; home acts as a configured Git remote.
 const fakeSSH = `#!/bin/sh
 while [ $# -gt 0 ]; do
@@ -28,6 +28,10 @@ if [ "$host" = "$DEMO_OFFLINE" ]; then
     echo 'demo host unavailable' >&2
     exit 1
 fi
+case "$host:$*" in
+    "$DEMO_NO_FETCH":git-upload-pack\ *|"$DEMO_NO_FETCH":git\ upload-pack\ *)
+        echo 'unexpected demo fetch' >&2; exit 1 ;;
+esac
 HOME="$DEMO_ROOT/$host"
 export HOME
 cd "$HOME" || exit 1
@@ -511,6 +515,20 @@ func TestDivergedTipsDoNotPublishOrUpdate(t *testing.T) {
 	equal(t, f.oid(f.boxA, "refs/heads/main"), box)
 	equal(t, f.oid(f.origin, "refs/heads/main"), f.baseOID)
 	equal(t, f.oid(f.boxB, "refs/heads/main"), f.baseOID)
+}
+
+func TestPlanSkipsFetchFromDuplicateTipSource(t *testing.T) {
+	f := newFixture(t)
+	published := f.commit(f.boxA, "published change")
+	f.git(f.boxA, "push", "origin", "main")
+	f.commit(f.boxB, "unpublished change")
+	diverged := f.commit(f.boxB, "another unpublished change")
+	t.Setenv("DEMO_NO_FETCH", "box-a")
+
+	out := f.failCLI(1, "plan")
+	contains(t, out, "box-a: "+published[:12]+", matches origin")
+	contains(t, out, "box-b: "+diverged[:12]+", +2/-1 vs origin")
+	contains(t, out, "diverged histories; no tip can fast-forward every endpoint")
 }
 
 func TestOfflineBoxBlocksDefaultSyncButCanBeExplicitlyExcluded(t *testing.T) {
