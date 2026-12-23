@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/sfrieds3/repos/compare/v0.2.1...v0.2.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* show the checkout name in hook output ([#16](https://github.com/sfrieds3/repos/issues/16)) ([b5ca79d](https://github.com/sfrieds3/repos/commit/b5ca79dcf64139c92fc7f560cb04b0d21089749c))
+
 ## [0.2.1](https://github.com/sfrieds3/repos/compare/v0.2.0...v0.2.1) (2026-12-19)
 
 
