@@ -97,6 +97,8 @@ repos sync --all                              # Explicit opt-in to writes across
 repos completion zsh                          # Print a completion script
 ```
 
+On a terminal, `status`, `plan`, `pull`, and `sync` show a progress line on stderr with each active repo's current step. It's omitted when stdout or stderr is redirected or piped, or when `TERM=dumb`.
+
 `status` and `plan` read live refs; if tips differ, they compare commits in a temporary Git repository, never in your checkouts. `status` exits 1 if a probe or ancestry comparison is incomplete; observed divergence or a dirty checkout alone doesn't make `status` fail. `plan`, `pull`, and `sync` exit 1 if an included repo is blocked.
 
 `status --pending` omits repos whose included branches are already in sync and have no blockers. It shows the full status of any repo with pending fast-forwards or blockers (including divergence and probe failures), and keeps the same exit codes as `status`.

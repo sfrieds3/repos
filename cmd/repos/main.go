@@ -17,6 +17,7 @@ import (
 
 	"github.com/sfrieds3/repos/internal/config"
 	"github.com/sfrieds3/repos/internal/plan"
+	"github.com/sfrieds3/repos/internal/progress"
 	"github.com/sfrieds3/repos/internal/style"
 	reposync "github.com/sfrieds3/repos/internal/sync"
 )
@@ -156,9 +157,12 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 		return 1
 	}
 	st := style.Style{Enabled: style.UseColor(os.Stdout)}
+	var line *progress.Line // Stays nil, and silent, unless on a terminal.
 	process := func(repo *config.Repo, out io.Writer) bool {
 		emit := func(line string) { fmt.Fprintln(out, line) }
-		return reposync.Process(ctx, repo, reposync.Options{Mode: mode, Style: st, Emit: emit, Out: out, NoHooks: opts.noHooks, PendingOnly: opts.pendingOnly})
+		task := line.Start(repo.Name)
+		defer task.Done()
+		return reposync.Process(ctx, repo, reposync.Options{Mode: mode, Style: st, Emit: emit, Out: out, NoHooks: opts.noHooks, PendingOnly: opts.pendingOnly, Progress: task.Phase})
 	}
 	workers := 6
 	if write {
@@ -167,12 +171,36 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 			workers = 1
 		}
 	}
-	for _, ok := range processRepos(repos, workers, write, stdout, process) {
+	if interactive(stdout, stderr) {
+		line = progress.New(stderr, len(repos))
+	}
+	results := processRepos(repos, workers, write, line.Wrap(stdout), process)
+	line.Close()
+	for _, ok := range results {
 		if !ok {
 			return 1
 		}
 	}
 	return 0
+}
+
+// interactive reports whether progress can be drawn. Both streams must be
+// terminals: with stdout piped to a pager, the line would corrupt its screen.
+func interactive(stdout, stderr io.Writer) bool {
+	if os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	for _, w := range []io.Writer{stdout, stderr} {
+		file, ok := w.(*os.File)
+		if !ok {
+			return false
+		}
+		info, err := file.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // sharedCheckouts detects configured overlap, including symlinks to the same
