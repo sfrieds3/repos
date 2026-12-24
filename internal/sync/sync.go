@@ -29,7 +29,14 @@ type Options struct {
 	Emit        func(string)
 	Out         io.Writer
 	NoHooks     bool
-	PendingOnly bool // Status only: omit repos with no updates or blockers.
+	PendingOnly bool               // Status only: omit repos with no updates or blockers.
+	Progress    func(phase string) // Optional: reports the step now running.
+}
+
+func (o Options) progress(phase string) {
+	if o.Progress != nil {
+		o.Progress(phase)
+	}
 }
 
 // Updates records which branches moved in each checkout.
@@ -50,7 +57,7 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 	for _, branch := range repo.Branches {
 		refs = append(refs, "refs/heads/"+branch)
 	}
-	snapshots, url, upstream, failures := collect(ctx, repo, refs)
+	snapshots, url, upstream, failures := collect(ctx, repo, refs, opts)
 	scratch, err := os.MkdirTemp("", "repos-")
 	if err != nil {
 		opts.Emit("  " + st.Red(fmt.Sprintf("cannot create scratch directory: %v", err), false))
@@ -62,6 +69,7 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 	graph := plan.NewGraph(repo, filepath.Join(scratch, "graph.git"), plan.GraphOptions{
 		Borrow: !opts.Mode.Write(),
 	})
+	opts.progress("comparing commits")
 	// Branches are independent; the graph serializes the few shared writes
 	// (one-time init, per-import refs) so imports can overlap.
 	branches := make([]plan.BranchPlan, len(refs))
@@ -85,6 +93,7 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 			}
 		}
 		if len(publishing) > 0 {
+			opts.progress("checking push URL")
 			var pushFailures []string
 			if err := pushURL(ctx, repo, url); err != nil {
 				pushFailures = append(pushFailures, "publish: "+err.Error())
@@ -114,7 +123,7 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 		if blocked {
 			opts.Emit("  " + st.Yellow("no changes made for this repo", false))
 		} else {
-			updates, err := apply(ctx, repo, branches, graph, url, opts.Emit, st)
+			updates, err := apply(ctx, repo, branches, graph, url, opts)
 			if err != nil {
 				opts.Emit("  " + st.Red(fmt.Sprintf("%s stopped: %v; earlier updates are not rolled back", opts.Mode, err), false))
 				ok = false
@@ -130,7 +139,8 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 	return !blocked && ok
 }
 
-func collect(ctx context.Context, repo *config.Repo, refs []string) (map[string]git.Snapshot, string, map[string]string, []string) {
+func collect(ctx context.Context, repo *config.Repo, refs []string, opts Options) (map[string]git.Snapshot, string, map[string]string, []string) {
+	opts.progress("reading checkouts")
 	// Snapshots are read-only and independent per checkout, so overlap them.
 	type snapshotResult struct {
 		state git.Snapshot
@@ -166,6 +176,7 @@ func collect(ctx context.Context, repo *config.Repo, refs []string) (map[string]
 			return strings.TrimRight(out, "\n"), err
 		})
 		if url != "" {
+			opts.progress("querying " + repo.Remote)
 			upstream, _ = probe(&failures, repo.Remote, func() (map[string]string, error) {
 				return originTips(ctx, repo, refs)
 			})
@@ -209,7 +220,8 @@ func pushURL(ctx context.Context, repo *config.Repo, url string) error {
 	return nil
 }
 
-func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, graph *plan.Graph, url string, emit func(string), st style.Style) (Updates, error) {
+func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, graph *plan.Graph, url string, opts Options) (Updates, error) {
+	emit, st := opts.Emit, opts.Style
 	updates := Updates{}
 	var changed []plan.BranchPlan
 	for _, branch := range branches {
@@ -229,6 +241,7 @@ func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, g
 		ref, target := branch.Ref, branch.Target
 		name := strings.TrimPrefix(ref, "refs/heads/")
 		old := branch.Tips[repo.Remote]
+		opts.progress(fmt.Sprintf("verifying %s on %s", name, repo.Remote))
 		tips, err := originTips(ctx, repo, []string{ref})
 		if err != nil {
 			return updates, err
@@ -238,6 +251,7 @@ func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, g
 		}
 		remoteTip := old
 		if contains(branch.Updates, repo.Remote) {
+			opts.progress(fmt.Sprintf("publishing %s to %s", name, repo.Remote))
 			if _, err := git.CheckoutRun(ctx, repo.Local(), "publish", repo.Remote, old, target, ref, filepath.Join(graph.Path(), "objects")); err != nil {
 				return updates, err
 			}
@@ -254,6 +268,7 @@ func apply(ctx context.Context, repo *config.Repo, branches []plan.BranchPlan, g
 			if repo.AllowDirtyFastForward {
 				allowDirty = "true"
 			}
+			opts.progress(fmt.Sprintf("updating %s %s", checkout.Name, name))
 			if _, err := git.CheckoutRun(ctx, checkout, "advance", ref, old, target, repo.Remote, allowDirty); err != nil {
 				return updates, fmt.Errorf("%s: could not update %s: %v", checkout.Name, ref, err)
 			}
@@ -319,6 +334,7 @@ func runHooks(ctx context.Context, repo *config.Repo, opts Options, updates Upda
 		}
 		for _, command := range hooks.PostSync {
 			opts.Emit("  " + opts.Style.Dim("hook in "+checkout.Name+": "+command))
+			opts.progress("running hook in " + checkout.Name)
 			if err := runHook(ctx, repo, checkout, command, opts.Mode, branches, hooks.Timeout, opts.Out); err != nil {
 				opts.Emit("  " + opts.Style.Red(fmt.Sprintf("hook failed: %s: %v", command, err), false))
 				ok = false
