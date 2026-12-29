@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/sfrieds3/repos/compare/v0.2.2...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* show progress while inspecting and syncing ([#19](https://github.com/sfrieds3/repos/issues/19)) ([fda9fa2](https://github.com/sfrieds3/repos/commit/fda9fa2a14efc43dbc48caabc06b6100a0ad6c91))
+
 ## [0.2.2](https://github.com/sfrieds3/repos/compare/v0.2.1...v0.2.2) (2026-12-23)
 
 
