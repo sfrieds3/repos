@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/sfrieds3/repos/compare/v0.3.0...v0.4.0) (2026-12-30)
+
+
+### Features
+
+* add JSON output to list and status ([#22](https://github.com/sfrieds3/repos/issues/22)) ([bebbd5b](https://github.com/sfrieds3/repos/commit/bebbd5b13230d183ded23118f17c745d20608bac))
+
 ## [0.3.0](https://github.com/sfrieds3/repos/compare/v0.2.2...v0.3.0) (2026-12-24)
 
 
