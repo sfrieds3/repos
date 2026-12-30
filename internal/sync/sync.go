@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -53,38 +52,13 @@ const (
 // It reports whether the run succeeded.
 func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 	st := opts.Style
-	refs := make([]string, 0, len(repo.Branches))
-	for _, branch := range repo.Branches {
-		refs = append(refs, "refs/heads/"+branch)
-	}
-	snapshots, url, upstream, failures := collect(ctx, repo, refs, opts)
-	scratch, err := os.MkdirTemp("", "repos-")
+	view, err := inspect(ctx, repo, opts)
 	if err != nil {
-		opts.Emit("  " + st.Red(fmt.Sprintf("cannot create scratch directory: %v", err), false))
+		opts.Emit("  " + st.Red(err.Error(), false))
 		return false
 	}
-	defer os.RemoveAll(scratch)
-	// Write modes keep the unborrowed graph: publishing must not depend on
-	// objects that only a partial local clone could lazily supply.
-	graph := plan.NewGraph(repo, filepath.Join(scratch, "graph.git"), plan.GraphOptions{
-		Borrow: !opts.Mode.Write(),
-	})
-	opts.progress("comparing commits")
-	// Branches are independent; the graph serializes the few shared writes
-	// (one-time init, per-import refs) so imports can overlap.
-	branches := make([]plan.BranchPlan, len(refs))
-	var branchGroup sync.WaitGroup
-	branchSlots := make(chan struct{}, branchWorkers)
-	for i, ref := range refs {
-		branchGroup.Add(1)
-		branchSlots <- struct{}{}
-		go func(i int, ref string) {
-			defer branchGroup.Done()
-			defer func() { <-branchSlots }()
-			branches[i] = plan.Build(ctx, repo, ref, snapshots, url, upstream, graph, failures, opts.Mode)
-		}(i, ref)
-	}
-	branchGroup.Wait()
+	defer view.close()
+	branches := view.branches
 	if (opts.Mode == plan.Plan || opts.Mode == plan.Sync) && !anyBlocked(branches) {
 		var publishing []int
 		for i, branch := range branches {
@@ -95,7 +69,7 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 		if len(publishing) > 0 {
 			opts.progress("checking push URL")
 			var pushFailures []string
-			if err := pushURL(ctx, repo, url); err != nil {
+			if err := pushURL(ctx, repo, view.url); err != nil {
 				pushFailures = append(pushFailures, "publish: "+err.Error())
 			}
 			for _, i := range publishing {
@@ -103,12 +77,12 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 			}
 		}
 	}
-	if opts.PendingOnly && len(failures) == 0 && !slices.ContainsFunc(branches, needsAttention) {
+	if opts.PendingOnly && len(view.failures) == 0 && !slices.ContainsFunc(branches, needsAttention) {
 		return true
 	}
 	opts.Emit(st.Bold(repo.Name))
 	for _, branch := range branches {
-		for _, line := range plan.Describe(repo, branch, snapshots, upstream, opts.Mode, st) {
+		for _, line := range plan.Describe(repo, branch, view.snapshots, view.upstream, opts.Mode, st) {
 			opts.Emit(line)
 		}
 	}
@@ -123,7 +97,7 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 		if blocked {
 			opts.Emit("  " + st.Yellow("no changes made for this repo", false))
 		} else {
-			updates, err := apply(ctx, repo, branches, graph, url, opts)
+			updates, err := apply(ctx, repo, branches, view.graph, view.url, opts)
 			if err != nil {
 				opts.Emit("  " + st.Red(fmt.Sprintf("%s stopped: %v; earlier updates are not rolled back", opts.Mode, err), false))
 				ok = false
@@ -134,55 +108,9 @@ func Process(ctx context.Context, repo *config.Repo, opts Options) bool {
 		}
 	}
 	if opts.Mode == plan.Status {
-		return len(failures) == 0 && !anyIncomplete(branches)
+		return view.statusOK()
 	}
 	return !blocked && ok
-}
-
-func collect(ctx context.Context, repo *config.Repo, refs []string, opts Options) (map[string]git.Snapshot, string, map[string]string, []string) {
-	opts.progress("reading checkouts")
-	// Snapshots are read-only and independent per checkout, so overlap them.
-	type snapshotResult struct {
-		state git.Snapshot
-		err   error
-	}
-	results := make([]snapshotResult, len(repo.Checkouts))
-	var group sync.WaitGroup
-	slots := make(chan struct{}, checkoutWorkers)
-	for i, checkout := range repo.Checkouts {
-		group.Add(1)
-		slots <- struct{}{}
-		go func(i int, checkout config.Checkout) {
-			defer group.Done()
-			defer func() { <-slots }()
-			results[i].state, results[i].err = git.ReadSnapshot(ctx, checkout)
-		}(i, checkout)
-	}
-	group.Wait()
-	var failures []string
-	snapshots := map[string]git.Snapshot{}
-	for i, checkout := range repo.Checkouts {
-		if results[i].err != nil {
-			failures = append(failures, checkout.Name+": "+results[i].err.Error())
-			continue
-		}
-		snapshots[checkout.Name] = results[i].state
-	}
-	var url string
-	var upstream map[string]string
-	if _, ok := snapshots[repo.Local().Name]; ok {
-		url, _ = probe(&failures, repo.Remote, func() (string, error) {
-			out, err := git.CheckoutRun(ctx, repo.Local(), "remote", "get-url", "--", repo.Remote)
-			return strings.TrimRight(out, "\n"), err
-		})
-		if url != "" {
-			opts.progress("querying " + repo.Remote)
-			upstream, _ = probe(&failures, repo.Remote, func() (map[string]string, error) {
-				return originTips(ctx, repo, refs)
-			})
-		}
-	}
-	return snapshots, url, upstream, failures
 }
 
 func originTips(ctx context.Context, repo *config.Repo, refs []string) (map[string]string, error) {

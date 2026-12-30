@@ -85,9 +85,11 @@ Each hook runs through `sh -c` in the checkout, with output streamed and these v
 
 ```sh
 repos list                                    # List configured repo names without contacting any checkout
+repos list --json                             # List names and local paths as JSON
 repos status                                  # Check all configured repos live
 repos status --pending                        # Show only repos with pending updates or blockers
 repos status demo                             # Show one repo's tips and ahead/behind counts
+repos status demo --checkout box-a --pending --json  # Show scoped, pending or blocked status as JSON
 repos plan demo                               # Preview sync without changing any checkout
 repos pull demo                               # Fast-forward from origin, never push
 repos pull --all                              # Pull for all configured repos
@@ -97,11 +99,25 @@ repos sync --all                              # Explicit opt-in to writes across
 repos completion zsh                          # Print a completion script
 ```
 
-On a terminal, `status`, `plan`, `pull`, and `sync` show a progress line on stderr with each active repo's current step. It's omitted when stdout or stderr is redirected or piped, or when `TERM=dumb`.
+On a terminal, `status`, `plan`, `pull`, and `sync` show a progress line on stderr with each active repo's current step. It's omitted with `--json`, when stdout or stderr is redirected or piped, or when `TERM=dumb`.
 
 `status` and `plan` read live refs; if tips differ, they compare commits in a temporary Git repository, never in your checkouts. `status` exits 1 if a probe or ancestry comparison is incomplete; observed divergence or a dirty checkout alone doesn't make `status` fail. `plan`, `pull`, and `sync` exit 1 if an included repo is blocked.
 
 `status --pending` omits repos whose included branches are already in sync and have no blockers. It shows the full status of any repo with pending fast-forwards or blockers (including divergence and probe failures), and keeps the same exit codes as `status`.
+
+`list --json` writes a JSON array of configured repos without probing their checkouts:
+
+```json
+[{"name":"demo","local":"/abs/path"}]
+```
+
+`status --json` writes a JSON array even when a `REPO` argument selects just one entry. `--checkout NAME` limits it to local and the named SSH checkout (still compared against the Git remote), and `--pending` filters out `in_sync` entries, producing `[]` if none remain.
+
+```json
+[{"name":"demo","local":"/abs/path","state":"in_sync","blockers":[],"branches":[{"name":"main","blockers":[],"checkouts":[{"name":"local","ahead":0,"behind":0,"dirty":false,"error":""}]}]}]
+```
+
+`local` is the expanded absolute checkout path. `state` is `in_sync` when no updates or blockers are found, `pending` when fast-forwards are available without blockers, or `blocked` when no safe update can be planned (for example, divergence, an unreachable endpoint, or an incomplete comparison). Repo-level `blockers` report probe or setup failures; branch-level `blockers` report what prevents that branch from syncing. `ahead` and `behind` are relative to the configured Git remote, which is not itself a checkout entry. An unavailable comparison has zero counts and a nonempty `error`. `dirty` applies to the branch checked out in that worktree. Exit codes are unchanged: `status` can write valid JSON and exit 1 after an incomplete inspection, or report observed divergence as `blocked` and exit 0. Configuration and argument errors are reported on stderr before JSON output is produced.
 
 `pull` fast-forwards the configured branches in local and SSH checkouts to the named Git remote. It leaves checkout branches that are already ahead alone, and a diverged branch blocks the repo. It never pushes. Use `pull demo --checkout box-a` to include only local, the Git remote, and `box-a`.
 

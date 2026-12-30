@@ -313,6 +313,7 @@ func TestStatusAllAndPlanDoNotMoveRefsOrWriteFetchHead(t *testing.T) {
 		indexes[path] = info.ModTime().UnixNano()
 	}
 
+	f.mustCLI("status", "--json")
 	status := f.mustCLI("status")
 	contains(t, status, "demo-app")
 	contains(t, status, "box-a: "+target[:12]+", +1/-0 vs origin")

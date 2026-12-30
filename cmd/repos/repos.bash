@@ -10,12 +10,15 @@ _repos() {
         return
     fi
     case $command in
+        list)
+            COMPREPLY=($(compgen -W '--json --help' -- "$cur"))
+            ;;
         status|plan|pull|sync)
             if [[ $prev == --checkout ]]; then
                 COMPREPLY=($(compgen -W "$(repos list 2>/dev/null)" -- "$cur"))
             elif [[ $cur == -* ]]; then
                 local options='--checkout --help'
-                [[ $command == status ]] && options+=' --pending'
+                [[ $command == status ]] && options+=' --pending --json'
                 [[ $command == pull || $command == sync ]] && options+=' --all --no-hooks'
                 COMPREPLY=($(compgen -W "$options" -- "$cur"))
             elif [[ $command == status || $command == plan || $prev != --all ]]; then

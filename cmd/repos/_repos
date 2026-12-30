@@ -36,7 +36,10 @@ _repos() {
                     ;;
                 status|plan)
                     if [[ $words[1] == status ]]; then
-                        status_options=('--pending[show only repos with pending updates or blockers]')
+                        status_options=(
+                            '--pending[show only repos with pending updates or blockers]'
+                            '--json[write JSON to stdout]'
+                        )
                     fi
                     _arguments '(- *)'{-h,--help}'[show help]' \
                         "${status_options[@]}" \
@@ -46,7 +49,10 @@ _repos() {
                 completion)
                     _arguments '1:shell:(zsh bash fish)'
                     ;;
-                list|version)
+                list)
+                    _arguments '(- *)'{-h,--help}'[show help]' '--json[write JSON to stdout]'
+                    ;;
+                version)
                     _arguments '(- *)'{-h,--help}'[show help]'
                     ;;
                 *)

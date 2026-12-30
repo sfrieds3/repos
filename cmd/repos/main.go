@@ -28,8 +28,8 @@ var version = "dev"
 const usageText = `repos synchronizes committed Git history across checkouts.
 
 Usage:
-  repos [--config FILE] list
-  repos [--config FILE] status [REPO] [--checkout NAME] [--pending]
+  repos [--config FILE] list [--json]
+  repos [--config FILE] status [REPO] [--checkout NAME] [--pending] [--json]
   repos [--config FILE] plan [REPO] [--checkout NAME]
   repos [--config FILE] pull (REPO|--all) [--checkout NAME] [--no-hooks]
   repos [--config FILE] sync (REPO|--all) [--checkout NAME] [--no-hooks]
@@ -87,14 +87,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if command == "list" {
-		if len(rest) != 0 {
-			fmt.Fprint(stderr, usageText)
-			return 2
-		}
-		for _, name := range cfg.Names() {
-			fmt.Fprintln(stdout, name)
-		}
-		return 0
+		return runList(cfg, rest, stdout, stderr)
 	}
 	mode := plan.Mode(command)
 	switch mode {
@@ -112,6 +105,7 @@ type scope struct {
 	checkout    string
 	noHooks     bool
 	pendingOnly bool
+	json        bool
 }
 
 func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []string, stdout, stderr io.Writer) int {
@@ -121,6 +115,7 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 	var opts scope
 	flags.StringVar(&opts.checkout, "checkout", "", "include only this named box, plus local and the Git remote")
 	if mode == plan.Status {
+		flags.BoolVar(&opts.json, "json", false, "write JSON to stdout")
 		flags.BoolVar(&opts.pendingOnly, "pending", false, "show only repos with pending updates or blockers")
 	}
 	write := mode == plan.Pull || mode == plan.Sync
@@ -156,6 +151,15 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 		fmt.Fprintln(stderr, style.Style{Enabled: style.UseColor(os.Stderr)}.Red("repos: "+err.Error(), false))
 		return 1
 	}
+	if opts.json {
+		return runStatusJSON(ctx, repos, opts.pendingOnly, stdout, stderr)
+	}
+	return runText(ctx, mode, repos, opts, stdout, stderr)
+}
+
+const inspectionWorkers = 6
+
+func runText(ctx context.Context, mode plan.Mode, repos []*config.Repo, opts scope, stdout, stderr io.Writer) int {
 	st := style.Style{Enabled: style.UseColor(os.Stdout)}
 	var line *progress.Line // Stays nil, and silent, unless on a terminal.
 	process := func(repo *config.Repo, out io.Writer) bool {
@@ -164,7 +168,8 @@ func runCommand(ctx context.Context, cfg *config.Config, mode plan.Mode, args []
 		defer task.Done()
 		return reposync.Process(ctx, repo, reposync.Options{Mode: mode, Style: st, Emit: emit, Out: out, NoHooks: opts.noHooks, PendingOnly: opts.pendingOnly, Progress: task.Phase})
 	}
-	workers := 6
+	workers := inspectionWorkers
+	write := mode.Write()
 	if write {
 		workers = 3 // Keep concurrent write and SSH load lower than for inspection.
 		if sharedCheckouts(repos) {
@@ -238,19 +243,25 @@ func processRepos(repos []*config.Repo, workers int, live bool, stdout io.Writer
 		return results
 	}
 	output := repoOutputQueue{stdout: stdout, live: live}
+	forEachRepo(repos, workers, func(i int, repo *config.Repo) {
+		out := repoOutput{queue: &output}
+		results[i] = process(repo, &out)
+		out.finish()
+	})
+	return results
+}
+
+func forEachRepo(repos []*config.Repo, workers int, visit func(int, *config.Repo)) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, workers)
 	for i, repo := range repos {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			out := repoOutput{queue: &output}
-			results[i] = process(repo, &out)
-			out.finish()
+			visit(i, repo)
 		})
 	}
 	wg.Wait()
-	return results
 }
 
 // splitArgs separates flags from positional arguments. --checkout is the only
